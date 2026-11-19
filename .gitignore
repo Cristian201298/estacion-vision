@@ -1,0 +1,24 @@
+﻿# Entornos virtuales y Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Pesos de modelos y datasets pesados
+*.pt
+*.pth
+*.onnx
+*.engine
+dataset/
+runs/
+captures/
+
+# Temporales de Excel y RSLogix 500
+~$*.xlsx
+~$*.xlsm
+*.BAK
+*.RSS.bak
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
