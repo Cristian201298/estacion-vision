@@ -60,6 +60,8 @@ class VisionDetector:
 
         self._cap: cv2.VideoCapture | None = None
         self._client: InferenceHTTPClient | None = None
+        self.camera_connected: bool = False
+        self.camera_error: str = "Sin inicializar"
 
         if not self.mock_mode:
             if not self.api_key:
@@ -73,38 +75,54 @@ class VisionDetector:
                 api_key=self.api_key,
             )
 
+    def _try_open_with_backend(self, src: int | str, backend: int | None) -> cv2.VideoCapture | None:
+        cap = cv2.VideoCapture(src, backend) if backend is not None else cv2.VideoCapture(src)
+        if not cap.isOpened():
+            cap.release()
+            return None
+
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            ok, frame = cap.read()
+
+        if not ok or frame is None:
+            cap.release()
+            return None
+
+        return cap
+
     def _open_camera(self) -> cv2.VideoCapture:
         if self._cap is None or not self._cap.isOpened():
             src_str = str(self.camera_source).strip()
             src: int | str = int(src_str) if src_str.isdigit() else self.camera_source
 
-            if platform.system() == "Windows" and isinstance(src, int):
-                cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
-                if not cap.isOpened():
-                    cap.release()
-                    cap = cv2.VideoCapture(src)
-            else:
-                cap = cv2.VideoCapture(src)
+            backends: list[int | None] = (
+                [cv2.CAP_MSMF, cv2.CAP_DSHOW, None]
+                if platform.system() == "Windows" and isinstance(src, int)
+                else [None]
+            )
 
-            if not cap.isOpened():
-                raise RuntimeError(f"No se pudo abrir la camara: {self.camera_source}")
+            cap: cv2.VideoCapture | None = None
+            for bk in backends:
+                cap = self._try_open_with_backend(src, bk)
+                if cap is not None:
+                    break
 
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-
-            ok_test, frame_test = cap.read()
-            if not ok_test or frame_test is None:
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                ok_test, frame_test = cap.read()
-                if not ok_test or frame_test is None:
-                    cap.release()
-                    raise RuntimeError(f"La camara {self.camera_source} abrio pero no entrego frames.")
+            if cap is None:
+                self.camera_connected = False
+                self.camera_error = f"No se pudo abrir camara ({self.camera_source})"
+                raise RuntimeError(self.camera_error)
 
             for _ in range(max(0, self.warmup_frames)):
                 cap.read()
 
             self._cap = cap
+            self.camera_connected = True
+            self.camera_error = ""
             actual_w = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             actual_h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             logger.info("Camara abierta (%s) a %dx%d", self.camera_source, actual_w, actual_h)
@@ -114,17 +132,26 @@ class VisionDetector:
         if self._cap is not None and self._cap.isOpened():
             self._cap.release()
         self._cap = None
+        self.camera_connected = False
 
     def capture_frame(self) -> Any:
-        cap = self._open_camera()
-        ok, frame = cap.read()
-        if not ok or frame is None:
-            raise RuntimeError("Error al capturar frame desde la camara.")
-        return frame
+        try:
+            cap = self._open_camera()
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                self.close_camera()
+                self.camera_error = f"Camara ({self.camera_source}) dejo de entregar frames"
+                raise RuntimeError(self.camera_error)
+            self.camera_connected = True
+            self.camera_error = ""
+            return frame
+        except Exception as exc:
+            self.camera_connected = False
+            self.camera_error = str(exc)
+            raise
 
     @staticmethod
     def _extract_predictions(payload: Any) -> list[dict[str, Any]]:
-        """Busca recursivamente diccionarios de prediccion con 'class' y 'confidence'."""
         found: list[dict[str, Any]] = []
         if isinstance(payload, dict):
             if "class" in payload and "confidence" in payload:

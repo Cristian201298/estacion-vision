@@ -34,7 +34,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Simulador local de HMI Web sin PLC")
     parser.add_argument("--cycles", type=int, default=10, help="Numero de ciclos a simular")
     parser.add_argument("--interval", type=float, default=1.5, help="Pausa entre ciclos (segundos)")
-    parser.add_argument("--live-cam", action="store_true", help="Muestra video real de la camara en la HMI")
     parser.add_argument("--camera", type=str, default=None, help="Indice o fuente de camara (ej. 0 o 1)")
     args = parser.parse_args()
 
@@ -61,7 +60,6 @@ def main() -> int:
 
     cam_source = args.camera if args.camera is not None else cam_cfg.get("source", 0)
     cam_lock = threading.Lock()
-    last_frame: list[Any] = [None]
 
     detector = VisionDetector(
         camera_source=cam_source,
@@ -73,26 +71,27 @@ def main() -> int:
         labels_map=labels_map,
     )
 
-    def get_frame() -> Any:
-        if not args.live_cam:
-            return None
-        with cam_lock:
-            try:
-                frm = detector.capture_frame()
-                last_frame[0] = frm
-                return frm
-            except Exception:
-                return last_frame[0]
-
     hmi = WebHmiServer(
         host=str(hmi_cfg.get("host", "0.0.0.0")),
         port=int(hmi_cfg.get("port", 8080)),
         max_history=int(hmi_cfg.get("max_history", 100)),
-        frame_provider=get_frame if args.live_cam else None,
     )
+
+    def get_frame() -> Any:
+        with cam_lock:
+            try:
+                frm = detector.capture_frame()
+                hmi.update_camera_status(True, str(cam_source), "")
+                return frm
+            except Exception as exc:
+                hmi.update_camera_status(False, str(cam_source), str(exc))
+                return None
+
+    hmi.set_frame_provider(get_frame)
+    hmi.update_camera_status(False, str(cam_source), "Iniciando camara...")
     hmi.start()
 
-    plc_ip = str(plc_cfg.get("ip_address", "192.168.1.10"))
+    plc_ip = str(plc_cfg.get("ip_address", "192.168.1.14"))
     hmi.update_plc_status(connected=False, ip=plc_ip, est_estado=0, est_cod_error=0)
 
     csv_logger = CsvLogger(log_dir="logs")

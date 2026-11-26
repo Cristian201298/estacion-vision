@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 import cv2
+import numpy as np
 from flask import Flask, Response, jsonify, render_template_string
 
 logger = logging.getLogger("vision.hmi_server")
@@ -28,7 +29,6 @@ HTML_TEMPLATE = """<!doctype html>
       --ok: #22c55e;
       --warn: #f59e0b;
       --bad: #ef4444;
-      --info: #38bdf8;
       --border: #334155;
     }
     * { box-sizing: border-box; }
@@ -50,22 +50,23 @@ HTML_TEMPLATE = """<!doctype html>
       border-bottom: 1px solid var(--border);
     }
     .header h1 { margin: 0; font-size: 1.35rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 10px; }
     .badge {
       padding: 6px 12px;
       border-radius: 999px;
-      font-weight: 600;
-      font-size: 0.85rem;
+      font-weight: 700;
+      font-size: 0.82rem;
       background: #334155;
     }
     .badge.ok { background: rgba(34, 197, 94, 0.2); color: var(--ok); border: 1px solid var(--ok); }
     .badge.bad { background: rgba(239, 68, 68, 0.2); color: var(--bad); border: 1px solid var(--bad); }
     .main-layout {
       display: grid;
-      grid-template-columns: minmax(280px, 460px) 1fr;
+      grid-template-columns: minmax(300px, 480px) 1fr;
       gap: 16px;
       margin-bottom: 20px;
     }
-    @media (max-width: 900px) {
+    @media (max-width: 920px) {
       .main-layout { grid-template-columns: 1fr; }
     }
     .cam-box {
@@ -74,18 +75,30 @@ HTML_TEMPLATE = """<!doctype html>
       border-radius: 10px;
       padding: 12px;
     }
-    .cam-box .label { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
-    .cam-box img {
+    .cam-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .cam-header .label { color: var(--muted); font-size: 0.88rem; font-weight: 600; }
+    .cam-frame {
       width: 100%;
-      height: auto;
+      aspect-ratio: 16 / 9;
       border-radius: 8px;
       background: #090d16;
-      display: block;
-    }
-    .stats-col {
+      border: 1px solid var(--border);
+      overflow: hidden;
       display: flex;
-      flex-direction: column;
-      gap: 14px;
+      align-items: center;
+      justify-content: center;
+    }
+    .cam-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
     }
     .grid {
       display: grid;
@@ -101,7 +114,7 @@ HTML_TEMPLATE = """<!doctype html>
     }
     .card .label { color: var(--muted); font-size: 0.8rem; margin-bottom: 6px; }
     .card .val { font-size: 1.4rem; font-weight: 700; }
-    .sub { color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
+    .sub { color: var(--muted); font-size: 0.8rem; margin-top: 6px; }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -126,38 +139,44 @@ HTML_TEMPLATE = """<!doctype html>
       <h1>Estacion de Vision Artificial — Celda CIM</h1>
       <div class="sub" id="updated-at">Esperando datos...</div>
     </div>
-    <div id="plc-badge" class="badge bad">PLC: DESCONECTADO</div>
+    <div class="badges">
+      <div id="cam-badge-top" class="badge bad">CAMARA: DESCONECTADA</div>
+      <div id="plc-badge" class="badge bad">PLC: DESCONECTADO</div>
+    </div>
   </div>
 
   <div class="main-layout">
     <div class="cam-box">
-      <div class="label">Camara en Vivo (Red Local)</div>
-      <img id="cam-stream" src="/video_feed" alt="Camara en vivo" />
-      <div class="sub" id="cam-status">Streaming MJPEG activo</div>
+      <div class="cam-header">
+        <span class="label">Vista de Camara en Vivo</span>
+        <span id="cam-badge-box" class="badge bad">DESCONECTADA</span>
+      </div>
+      <div class="cam-frame">
+        <img id="cam-stream" src="/video_feed" alt="Vista de camara" />
+      </div>
+      <div class="sub" id="cam-detail">Fuente: -</div>
     </div>
 
-    <div class="stats-col">
-      <div class="grid" style="margin-bottom: 0;">
-        <div class="card">
-          <div class="label">Ultima Clasificacion (N40:4)</div>
-          <div class="val" id="last-label">-</div>
-          <div class="sub" id="last-meta">Codigo: - | Conf: -</div>
-        </div>
-        <div class="card">
-          <div class="label">Orden / Pallet</div>
-          <div class="val" id="order-pallet">- / -</div>
-          <div class="sub" id="ctrl-order">CTRL_ORDEN (N40:0): -</div>
-        </div>
-        <div class="card">
-          <div class="label">Estado Estacion (N40:5)</div>
-          <div class="val" id="est-estado">-</div>
-          <div class="sub" id="est-error">Error (N40:6): 0</div>
-        </div>
-        <div class="card">
-          <div class="label">Tiempo de Ciclo</div>
-          <div class="val" id="cycle-time">-</div>
-          <div class="sub" id="total-insp">Total inspecciones: 0</div>
-        </div>
+    <div class="grid" style="margin-bottom: 0;">
+      <div class="card">
+        <div class="label">Ultima Clasificacion (N40:4)</div>
+        <div class="val" id="last-label">-</div>
+        <div class="sub" id="last-meta">Codigo: - | Conf: -</div>
+      </div>
+      <div class="card">
+        <div class="label">Orden / Pallet</div>
+        <div class="val" id="order-pallet">- / -</div>
+        <div class="sub" id="ctrl-order">CTRL_ORDEN (N40:0): -</div>
+      </div>
+      <div class="card">
+        <div class="label">Estado Estacion (N40:5)</div>
+        <div class="val" id="est-estado">-</div>
+        <div class="sub" id="est-error">Error (N40:6): 0</div>
+      </div>
+      <div class="card">
+        <div class="label">Tiempo de Ciclo</div>
+        <div class="val" id="cycle-time">-</div>
+        <div class="sub" id="total-insp">Total inspecciones: 0</div>
       </div>
     </div>
   </div>
@@ -193,13 +212,31 @@ HTML_TEMPLATE = """<!doctype html>
         const d = await res.json();
 
         document.getElementById('updated-at').textContent = 'Actualizado: ' + (d.timestamp || '-');
-        const badge = document.getElementById('plc-badge');
+
+        const plcBadge = document.getElementById('plc-badge');
         if (d.plc_connected) {
-          badge.textContent = 'PLC CONECTADO (' + (d.plc_ip || '') + ')';
-          badge.className = 'badge ok';
+          plcBadge.textContent = 'PLC CONECTADO (' + (d.plc_ip || '') + ')';
+          plcBadge.className = 'badge ok';
         } else {
-          badge.textContent = 'PLC DESCONECTADO (' + (d.plc_ip || '') + ')';
-          badge.className = 'badge bad';
+          plcBadge.textContent = 'PLC DESCONECTADO (' + (d.plc_ip || '') + ')';
+          plcBadge.className = 'badge bad';
+        }
+
+        const camTop = document.getElementById('cam-badge-top');
+        const camBox = document.getElementById('cam-badge-box');
+        const camDetail = document.getElementById('cam-detail');
+        if (d.camera_connected) {
+          camTop.textContent = 'CAMARA: CONECTADA';
+          camTop.className = 'badge ok';
+          camBox.textContent = 'CONECTADA';
+          camBox.className = 'badge ok';
+          camDetail.textContent = 'Fuente activa: ' + (d.camera_source ?? '-');
+        } else {
+          camTop.textContent = 'CAMARA: DESCONECTADA';
+          camTop.className = 'badge bad';
+          camBox.textContent = 'DESCONECTADA';
+          camBox.className = 'badge bad';
+          camDetail.textContent = 'Fuente: ' + (d.camera_source ?? '-') + (d.camera_error ? ' | ' + d.camera_error : '');
         }
 
         document.getElementById('last-label').textContent = d.last_label || '-';
@@ -250,10 +287,22 @@ HTML_TEMPLATE = """<!doctype html>
 """
 
 
+def _build_offline_placeholder(message: str = "CAMARA DESCONECTADA") -> Any:
+    img = np.zeros((360, 640, 3), dtype=np.uint8)
+    img[:] = (22, 15, 9)
+    cv2.rectangle(img, (16, 16), (624, 344), (68, 68, 239), 2)
+    cv2.putText(img, message, (135, 175), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (68, 68, 239), 2, cv2.LINE_AA)
+    cv2.putText(img, "Verifique indice USB / conexion", (175, 215), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 180, 180), 1, cv2.LINE_AA)
+    return img
+
+
 @dataclass
 class HmiState:
     plc_connected: bool = False
     plc_ip: str = ""
+    camera_connected: bool = False
+    camera_source: str = "-"
+    camera_error: str = ""
     ctrl_orden: int = 0
     num_orden: int = 0
     num_pallet: int = 0
@@ -302,9 +351,15 @@ class WebHmiServer:
         with self._lock:
             self._frame_provider = provider
 
+    def update_camera_status(self, connected: bool, source: str = "-", error: str = "") -> None:
+        with self._lock:
+            self._state.camera_connected = bool(connected)
+            self._state.camera_source = str(source)
+            self._state.camera_error = str(error)
+
     def _mjpeg_generator(self) -> Any:
+        placeholder = _build_offline_placeholder()
         while True:
-            provider = None
             with self._lock:
                 provider = self._frame_provider
 
@@ -312,22 +367,16 @@ class WebHmiServer:
             if provider is not None:
                 try:
                     frame = provider()
-                except Exception as exc:
-                    logger.debug("Error obteniendo frame para HMI: %s", exc)
+                except Exception:
                     frame = None
 
-            if frame is not None:
-                ok, buf = cv2.imencode(
-                    ".jpg",
-                    frame,
-                    [int(cv2.IMWRITE_JPEG_QUALITY), 75],
+            out_frame = frame if frame is not None else placeholder
+            ok, buf = cv2.imencode(".jpg", out_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+            if ok:
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n"
                 )
-                if ok:
-                    jpg_bytes = buf.tobytes()
-                    yield (
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n\r\n" + jpg_bytes + b"\r\n"
-                    )
 
             time.sleep(self._stream_delay)
 
