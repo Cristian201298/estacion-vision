@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 from detector import VisionDetector
-from excel_logger import ExcelLogger
+from excel_logger import CsvLogger
 from hmi_server import WebHmiServer
 from plc_client import PlcClient
 
@@ -43,7 +43,6 @@ def main() -> int:
     plc_cfg = cfg.get("plc", {})
     cam_cfg = cfg.get("camera", {})
     rf_cfg = cfg.get("roboflow", {})
-    excel_cfg = cfg.get("excel", {})
     hmi_cfg = cfg.get("hmi", {})
     labels_map = cfg.get(
         "labels_map",
@@ -82,10 +81,7 @@ def main() -> int:
         confidence_threshold=float(rf_cfg.get("confidence_threshold", 0.65)),
         labels_map=labels_map,
     )
-    excel_logger = ExcelLogger(
-        file_path=str(excel_cfg.get("file_path", "../dashboard/Dashboard_Vision.xlsm")),
-        sheet_name=str(excel_cfg.get("sheet_name", "BD_Inspecciones")),
-    )
+    csv_logger = CsvLogger(log_dir="logs")
 
     poll_interval = float(plc_cfg.get("poll_interval_sec", 0.05))
     plc.connect()
@@ -123,7 +119,7 @@ def main() -> int:
                         dt = time.perf_counter() - t0
                         if res is not None:
                             plc.write_result(code=res.code, error_code=0)
-                            excel_logger.log_inspection(
+                            csv_logger.log_inspection(
                                 num_orden=status.num_orden,
                                 num_pallet=status.num_pallet,
                                 parametro=status.parametro,
