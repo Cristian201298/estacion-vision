@@ -2,12 +2,14 @@
 
 import logging
 import threading
+import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
-from flask import Flask, jsonify, render_template_string
+import cv2
+from flask import Flask, Response, jsonify, render_template_string
 
 logger = logging.getLogger("vision.hmi_server")
 
@@ -57,9 +59,37 @@ HTML_TEMPLATE = """<!doctype html>
     }
     .badge.ok { background: rgba(34, 197, 94, 0.2); color: var(--ok); border: 1px solid var(--ok); }
     .badge.bad { background: rgba(239, 68, 68, 0.2); color: var(--bad); border: 1px solid var(--bad); }
+    .main-layout {
+      display: grid;
+      grid-template-columns: minmax(280px, 460px) 1fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 900px) {
+      .main-layout { grid-template-columns: 1fr; }
+    }
+    .cam-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .cam-box .label { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+    .cam-box img {
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+      background: #090d16;
+      display: block;
+    }
+    .stats-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
       gap: 14px;
       margin-bottom: 20px;
     }
@@ -70,7 +100,7 @@ HTML_TEMPLATE = """<!doctype html>
       padding: 14px;
     }
     .card .label { color: var(--muted); font-size: 0.8rem; margin-bottom: 6px; }
-    .card .val { font-size: 1.45rem; font-weight: 700; }
+    .card .val { font-size: 1.4rem; font-weight: 700; }
     .sub { color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
     table {
       width: 100%;
@@ -99,26 +129,36 @@ HTML_TEMPLATE = """<!doctype html>
     <div id="plc-badge" class="badge bad">PLC: DESCONECTADO</div>
   </div>
 
-  <div class="grid">
-    <div class="card">
-      <div class="label">Ultima Clasificacion (N40:4)</div>
-      <div class="val" id="last-label">-</div>
-      <div class="sub" id="last-meta">Codigo: - | Conf: -</div>
+  <div class="main-layout">
+    <div class="cam-box">
+      <div class="label">Camara en Vivo (Red Local)</div>
+      <img id="cam-stream" src="/video_feed" alt="Camara en vivo" />
+      <div class="sub" id="cam-status">Streaming MJPEG activo</div>
     </div>
-    <div class="card">
-      <div class="label">Orden / Pallet</div>
-      <div class="val" id="order-pallet">- / -</div>
-      <div class="sub" id="ctrl-order">CTRL_ORDEN (N40:0): -</div>
-    </div>
-    <div class="card">
-      <div class="label">Estado Estacion (N40:5)</div>
-      <div class="val" id="est-estado">-</div>
-      <div class="sub" id="est-error">Error (N40:6): 0</div>
-    </div>
-    <div class="card">
-      <div class="label">Tiempo de Ciclo</div>
-      <div class="val" id="cycle-time">-</div>
-      <div class="sub" id="total-insp">Total inspecciones: 0</div>
+
+    <div class="stats-col">
+      <div class="grid" style="margin-bottom: 0;">
+        <div class="card">
+          <div class="label">Ultima Clasificacion (N40:4)</div>
+          <div class="val" id="last-label">-</div>
+          <div class="sub" id="last-meta">Codigo: - | Conf: -</div>
+        </div>
+        <div class="card">
+          <div class="label">Orden / Pallet</div>
+          <div class="val" id="order-pallet">- / -</div>
+          <div class="sub" id="ctrl-order">CTRL_ORDEN (N40:0): -</div>
+        </div>
+        <div class="card">
+          <div class="label">Estado Estacion (N40:5)</div>
+          <div class="val" id="est-estado">-</div>
+          <div class="sub" id="est-error">Error (N40:6): 0</div>
+        </div>
+        <div class="card">
+          <div class="label">Tiempo de Ciclo</div>
+          <div class="val" id="cycle-time">-</div>
+          <div class="sub" id="total-insp">Total inspecciones: 0</div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -238,16 +278,58 @@ class HmiState:
 
 
 class WebHmiServer:
-    """Servidor HTTP ligero con Flask para visualizar el HMI en la red local."""
+    """Servidor HTTP ligero con Flask para visualizar el HMI y camara en red local."""
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8080, max_history: int = 100) -> None:
+    def __init__(
+        self,
+        host: str = "0.0.0.0",
+        port: int = 8080,
+        max_history: int = 100,
+        frame_provider: Callable[[], Any] | None = None,
+        stream_fps: float = 12.0,
+    ) -> None:
         self.host = host
         self.port = port
+        self._frame_provider = frame_provider
+        self._stream_delay = 1.0 / max(1.0, float(stream_fps))
         self._lock = threading.Lock()
         self._state = HmiState(history=deque(maxlen=max_history))
         self._app = Flask(__name__)
         self._register_routes()
         self._thread: threading.Thread | None = None
+
+    def set_frame_provider(self, provider: Callable[[], Any] | None) -> None:
+        with self._lock:
+            self._frame_provider = provider
+
+    def _mjpeg_generator(self) -> Any:
+        while True:
+            provider = None
+            with self._lock:
+                provider = self._frame_provider
+
+            frame = None
+            if provider is not None:
+                try:
+                    frame = provider()
+                except Exception as exc:
+                    logger.debug("Error obteniendo frame para HMI: %s", exc)
+                    frame = None
+
+            if frame is not None:
+                ok, buf = cv2.imencode(
+                    ".jpg",
+                    frame,
+                    [int(cv2.IMWRITE_JPEG_QUALITY), 75],
+                )
+                if ok:
+                    jpg_bytes = buf.tobytes()
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n\r\n" + jpg_bytes + b"\r\n"
+                    )
+
+            time.sleep(self._stream_delay)
 
     def _register_routes(self) -> None:
         @self._app.get("/")
@@ -260,6 +342,13 @@ class WebHmiServer:
                 data = asdict(self._state)
                 data["history"] = list(self._state.history)
                 return jsonify(data)
+
+        @self._app.get("/video_feed")
+        def video_feed() -> Response:
+            return Response(
+                self._mjpeg_generator(),
+                mimetype="multipart/x-mixed-replace; boundary=frame",
+            )
 
     def update_plc_status(
         self,
