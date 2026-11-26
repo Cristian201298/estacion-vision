@@ -174,7 +174,7 @@ class VisionDetector:
             workspace_name=self.workspace_name,
             workflow_id=self.workflow_id,
             images={"image": f"data:image/jpeg;base64,{b64_img}"},
-            use_cache=True,
+            use_cache=False,
         )
 
         raw_result = result[0] if isinstance(result, list) and result else result
@@ -207,3 +207,4 @@ class VisionDetector:
         res = DetectionResult(label=label, code=code, confidence=conf, is_mock=False)
         logger.info("Inspeccion -> %s (codigo=%d, conf=%.2f)", res.label, res.code, res.confidence)
         return res
+

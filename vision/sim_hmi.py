@@ -32,9 +32,9 @@ def _on_sigint(signum: int, frame: Any) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Simulador local de HMI Web sin PLC")
-    parser.add_argument("--cycles", type=int, default=10, help="Numero de ciclos a simular")
-    parser.add_argument("--interval", type=float, default=1.5, help="Pausa entre ciclos (segundos)")
+    parser = argparse.ArgumentParser(description="Simulador local de HMI Web con deteccion en tiempo real")
+    parser.add_argument("--cycles", type=int, default=0, help="Numero de ciclos (0 = infinito hasta Ctrl+C)")
+    parser.add_argument("--interval", type=float, default=1.2, help="Pausa entre detecciones (segundos)")
     parser.add_argument("--camera", type=str, default=None, help="Indice o fuente de camara (ej. 0 o 1)")
     parser.add_argument("--real", action="store_true", help="Usa Roboflow real en lugar de mock")
     args = parser.parse_args()
@@ -64,7 +64,7 @@ def main() -> int:
     use_mock = not args.real
     cam_lock = threading.Lock()
     overlay_lock = threading.Lock()
-    last_det: dict[str, Any] = {"label": "esperando", "conf": 0.0}
+    last_det: dict[str, Any] = {"label": "esperando", "code": 0, "conf": 0.0}
 
     detector = VisionDetector(
         camera_source=cam_source,
@@ -97,16 +97,17 @@ def main() -> int:
 
         with overlay_lock:
             lbl = last_det["label"]
+            code = last_det["code"]
             cnf = last_det["conf"]
 
         annotated = frm.copy()
-        cv2.rectangle(annotated, (12, 12), (430, 52), (15, 23, 42), -1)
+        cv2.rectangle(annotated, (12, 12), (480, 54), (15, 23, 42), -1)
         cv2.putText(
             annotated,
-            f"Det: {lbl} ({cnf:.2f})",
-            (20, 39),
+            f"[{code}] {lbl} ({cnf:.2f})",
+            (20, 40),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.75,
+            0.78,
             (34, 197, 94),
             2,
             cv2.LINE_AA,
@@ -123,18 +124,22 @@ def main() -> int:
     csv_logger = CsvLogger(log_dir="logs")
 
     logger.info(
-        "Simulando %d ciclos (modo=%s). Abre http://localhost:%d en tu navegador.",
-        args.cycles,
+        "Deteccion continua iniciada (modo=%s, ciclos=%s). Abre http://localhost:%d",
         "ROBOFLOW_REAL" if args.real else "MOCK",
+        "INFINITO" if args.cycles <= 0 else args.cycles,
         hmi.port,
     )
 
+    i = 0
+    prev_code: int | None = None
     try:
-        for i in range(1, max(1, args.cycles) + 1):
-            if _STOP:
+        while not _STOP:
+            if args.cycles > 0 and i >= args.cycles:
                 break
+            i += 1
             num_orden = 2000 + i
-            num_pallet = i
+            num_pallet = 1
+
             hmi.update_plc_status(
                 connected=False,
                 ip=plc_ip,
@@ -144,6 +149,7 @@ def main() -> int:
                 est_estado=1,
                 est_cod_error=0,
             )
+
             t0 = time.perf_counter()
             with cam_lock:
                 res = detector.inspect()
@@ -151,26 +157,37 @@ def main() -> int:
 
             with overlay_lock:
                 last_det["label"] = res.label
+                last_det["code"] = res.code
                 last_det["conf"] = res.confidence
 
-            csv_logger.log_inspection(
-                num_orden=num_orden,
-                num_pallet=num_pallet,
-                parametro=1,
-                label=res.label,
-                code=res.code,
-                confidence=res.confidence,
-                cycle_seconds=dt,
-                is_mock=res.is_mock,
-            )
-            hmi.record_inspection(
-                num_orden=num_orden,
-                num_pallet=num_pallet,
-                label=res.label,
-                code=res.code,
-                confidence=res.confidence,
-                cycle_seconds=dt,
-            )
+            # Actualiza siempre el estado actual en HMI; registra en historial/CSV al iniciar o cambiar de pieza
+            with hmi._lock:
+                hmi._state.last_label = res.label
+                hmi._state.last_code = res.code
+                hmi._state.last_confidence = res.confidence
+                hmi._state.last_cycle_seconds = dt
+
+            if prev_code is None or res.code != prev_code:
+                prev_code = res.code
+                csv_logger.log_inspection(
+                    num_orden=num_orden,
+                    num_pallet=num_pallet,
+                    parametro=1,
+                    label=res.label,
+                    code=res.code,
+                    confidence=res.confidence,
+                    cycle_seconds=dt,
+                    is_mock=res.is_mock,
+                )
+                hmi.record_inspection(
+                    num_orden=num_orden,
+                    num_pallet=num_pallet,
+                    label=res.label,
+                    code=res.code,
+                    confidence=res.confidence,
+                    cycle_seconds=dt,
+                )
+
             hmi.update_plc_status(
                 connected=False,
                 ip=plc_ip,
@@ -187,7 +204,7 @@ def main() -> int:
                 time.sleep(step)
                 slept += step
 
-        logger.info("Simulacion terminada. El servidor HMI sigue activo; presiona Ctrl+C para salir.")
+        logger.info("Deteccion finalizada. Presiona Ctrl+C para cerrar.")
         while not _STOP:
             time.sleep(0.5)
     finally:
