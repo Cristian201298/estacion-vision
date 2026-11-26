@@ -3,144 +3,160 @@
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any
 
 from pycomm3 import SLCDriver
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("vision.plc_client")
 
 
 @dataclass
-class OrderContext:
-    """Datos informativos de la orden activa enviados por la estación de control."""
+class PlcStatus:
+    ctrl_orden: int = 0
     num_orden: int = 0
     parametro: int = 0
     num_pallet: int = 0
+    est_estado: int = 0
+    est_cod_error: int = 0
+    arrancar: bool = False
+    terminado: bool = False
+    falla: bool = False
+    no_disponible: bool = False
+
+    @property
+    def trigger_vision(self) -> bool:
+        # Inicia inspeccion cuando la estacion esta trabajando (1) o recibe orden (1)
+        # y el bit ARRANCAR (B41:0/0) esta activo sin haber marcado TERMINADO/FALLA.
+        return self.arrancar and (not self.terminado) and (not self.falla) and (not self.no_disponible)
+
+    @property
+    def busy(self) -> bool:
+        return self.est_estado == 1
 
 
-class PLCClient:
-    """Cliente EtherNet/IP para MicroLogix 1400 usando direccionamiento SLC/MicroLogix."""
+class PlcClient:
+    """Cliente EtherNet/IP basado en pycomm3 para MicroLogix 1400 Series B."""
 
-    def __init__(self, ip_address: str, heartbeat_interval_sec: float = 0.5) -> None:
+    def __init__(
+        self,
+        ip_address: str,
+        poll_interval_sec: float = 0.05,
+        heartbeat_interval_sec: float = 0.5,
+    ) -> None:
         self.ip_address = ip_address
+        self.poll_interval_sec = poll_interval_sec
         self.heartbeat_interval_sec = heartbeat_interval_sec
         self._driver: SLCDriver | None = None
-        self._hb_state: bool = False
-        self._last_hb_time: float = 0.0
+        self._connected: bool = False
+        self._last_heartbeat: float = 0.0
+        self._heartbeat_state: bool = False
 
     @property
     def is_connected(self) -> bool:
-        return self._driver is not None and self._driver.connected
+        return self._connected and self._driver is not None
 
     def connect(self) -> bool:
-        """Abre o reabre la conexión EtherNet/IP con el PLC."""
         try:
-            if self._driver is not None:
-                try:
-                    self._driver.close()
-                except Exception:
-                    pass
-            self._driver = SLCDriver(self.ip_address)
-            self._driver.open()
-            if self._driver.connected:
-                logger.info("Conectado al MicroLogix 1400 en %s", self.ip_address)
-                return True
-            logger.warning("No se pudo establecer conexión con el PLC en %s", self.ip_address)
-            return False
+            driver = SLCDriver(self.ip_address)
+            driver.open()
+            self._driver = driver
+            self._connected = True
+            logger.info("Conectado al MicroLogix 1400 en %s", self.ip_address)
+            return True
         except Exception as exc:
-            logger.error("Error al conectar con el PLC (%s): %s", self.ip_address, exc)
+            self._driver = None
+            self._connected = False
+            logger.warning("No se pudo conectar al PLC (%s): %s", self.ip_address, exc)
             return False
 
-    def close(self) -> None:
-        """Cierra limpiamente la sesión con el PLC."""
+    def disconnect(self) -> None:
         if self._driver is not None:
             try:
                 self._driver.close()
-            except Exception:
-                pass
-            self._driver = None
+            except Exception as exc:
+                logger.debug("Error al cerrar conexion PLC: %s", exc)
+        self._driver = None
+        self._connected = False
 
-    def _ensure_connected(self) -> bool:
+    def _ensure_connection(self) -> bool:
         if self.is_connected:
             return True
         return self.connect()
 
-    def _write_tags(self, writes: list[tuple[str, Any]]) -> bool:
-        """Escribe una o varias direcciones (ej. [('B3:0/1', True), ('N7:0', 1)])."""
-        if not self._ensure_connected() or self._driver is None:
-            return False
-        try:
-            results = self._driver.write(*writes)
-            if not isinstance(results, list):
-                results = [results]
-            for item in results:
-                if item.error:
-                    logger.error("Error escribiendo %s: %s", item.tag, item.error)
-                    return False
-            return True
-        except Exception as exc:
-            logger.error("Excepción al escribir en PLC: %s", exc)
-            self.close()
-            return False
-
-    def read_request_flag(self) -> bool | None:
-        """Lee B3:0/0 (VIS_REQ_INSP). Devuelve None si hubo error de comunicación."""
-        if not self._ensure_connected() or self._driver is None:
-            return None
-        try:
-            resp = self._driver.read("B3:0/0")
-            if resp.error:
-                logger.error("Error leyendo B3:0/0: %s", resp.error)
-                return None
-            return bool(resp.value)
-        except Exception as exc:
-            logger.error("Excepción leyendo B3:0/0: %s", exc)
-            self.close()
-            return None
-
-    def read_order_context(self) -> OrderContext:
-        """Lee N40:1 (orden), N40:2 (parámetro) y N40:3 (pallet) para trazabilidad."""
-        ctx = OrderContext()
-        if not self._ensure_connected() or self._driver is None:
-            return ctx
-        try:
-            resps = self._driver.read("N40:1", "N40:2", "N40:3")
-            if not isinstance(resps, list):
-                resps = [resps]
-            values: dict[str, int] = {}
-            for r in resps:
-                if not r.error and r.value is not None:
-                    values[r.tag] = int(r.value)
-            ctx.num_orden = values.get("N40:1", 0)
-            ctx.parametro = values.get("N40:2", 0)
-            ctx.num_pallet = values.get("N40:3", 0)
-        except Exception as exc:
-            logger.warning("No se pudo leer contexto de orden (N40:1-N40:3): %s", exc)
-        return ctx
-
-    def send_inspection_result(self, code: int, confidence: int) -> bool:
-        """Escribe código (0..4) en N7:0, confianza (0..100) en N7:1 y enclava B3:0/1 (ACK_DONE)."""
-        clamped_conf = max(0, min(100, int(confidence)))
-        return self._write_tags([
-            ("N7:0", int(code)),
-            ("N7:1", clamped_conf),
-            ("B3:0/2", False),
-            ("B3:0/1", True),
-        ])
-
-    def send_inspection_error(self, error_code: int = 102) -> bool:
-        """Escribe código de error en N7:2 y enclava B3:0/2 (ACK_ERR)."""
-        return self._write_tags([
-            ("N7:2", int(error_code)),
-            ("B3:0/1", False),
-            ("B3:0/2", True),
-        ])
-
     def tick_heartbeat(self) -> None:
-        """Alterna B3:0/3 (VIS_HB_PC) cada heartbeat_interval_sec para mantener VIS_ONLINE."""
-        now = time.monotonic()
-        if (now - self._last_hb_time) < self.heartbeat_interval_sec:
+        if not self._ensure_connection() or self._driver is None:
             return
-        self._last_hb_time = now
-        self._hb_state = not self._hb_state
-        self._write_tags([("B3:0/3", self._hb_state)])
+        now = time.monotonic()
+        if now - self._last_heartbeat < self.heartbeat_interval_sec:
+            return
+        self._last_heartbeat = now
+        self._heartbeat_state = not self._heartbeat_state
+        try:
+            # Bit de latido en B3:0/3 (no toca B41:0 ni N40:0-N40:5)
+            self._driver.write(("B3:0/3", 1 if self._heartbeat_state else 0))
+        except Exception as exc:
+            logger.warning("Fallo al escribir heartbeat en PLC: %s", exc)
+            self._connected = False
+
+    def read_status(self) -> PlcStatus | None:
+        if not self._ensure_connection() or self._driver is None:
+            return None
+        try:
+            tags = [
+                "N40:0",
+                "N40:1",
+                "N40:2",
+                "N40:3",
+                "N40:5",
+                "N40:6",
+                "B41:0/0",
+                "B41:0/1",
+                "B41:0/2",
+                "B41:0/3",
+            ]
+            results = self._driver.read(*tags)
+            values = {item.tag: item.value for item in results if not item.error}
+            if len(values) < len(tags):
+                return None
+
+            return PlcStatus(
+                ctrl_orden=int(values["N40:0"] or 0),
+                num_orden=int(values["N40:1"] or 0),
+                parametro=int(values["N40:2"] or 0),
+                num_pallet=int(values["N40:3"] or 0),
+                est_estado=int(values["N40:5"] or 0),
+                est_cod_error=int(values["N40:6"] or 0),
+                arrancar=bool(values["B41:0/0"]),
+                terminado=bool(values["B41:0/1"]),
+                falla=bool(values["B41:0/2"]),
+                no_disponible=bool(values["B41:0/3"]),
+            )
+        except Exception as exc:
+            logger.warning("Error al leer estado del PLC: %s", exc)
+            self._connected = False
+            return None
+
+    def set_busy(self, busy: bool) -> None:
+        if not self._ensure_connection() or self._driver is None:
+            return
+        try:
+            # Si la rutina esta en manual/paro o trabajando, refleja estado en N40:5 solo si no es controlado por LAD 3
+            if busy:
+                self._driver.write(("N40:6", 0))
+        except Exception as exc:
+            logger.warning("Error al limpiar codigo de error previo: %s", exc)
+
+    def write_result(self, code: int, error_code: int = 0) -> None:
+        if not self._ensure_connection() or self._driver is None:
+            return
+        try:
+            # Escribe codigo de error (N40:6) y senaliza TERMINADO (B41:0/1) o FALLA (B41:0/2)
+            # respetando las reglas de la plantilla (LAD 3 resetea B41:0/1 y B41:0/2)
+            self._driver.write(("N40:6", int(error_code)))
+            if error_code == 0:
+                self._driver.write(("N7:0", int(code)))
+                self._driver.write(("B41:0/1", 1))
+            else:
+                self._driver.write(("B41:0/2", 1))
+        except Exception as exc:
+            logger.warning("Error al escribir resultado en PLC: %s", exc)
+            self._connected = False
