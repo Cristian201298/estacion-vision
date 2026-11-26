@@ -1,5 +1,5 @@
 ﻿plc:
-  ip_address: "192.168.1.14"
+  ip_address: "192.168.1.10"
   poll_interval_sec: 0.05
   heartbeat_interval_sec: 0.5
 
@@ -10,10 +10,11 @@ camera:
   warmup_frames: 3
 
 roboflow:
-  mock_mode: true
+  mock_mode: false
   api_url: "https://detect.roboflow.com"
-  api_key: "TU_API_KEY_AQUI"
-  model_id: "tu-proyecto/1"
+  api_key: "QKsOXDTGSQ2bo8Ts4bJk"
+  workspace_name: "cristians-workspace-ftvff"
+  workflow_id: "estacion-de-vision-1-yolo11s-t1-vestacion-de-vision-1-yolo11s-t1-logic"
   confidence_threshold: 0.65
 
 labels_map:
@@ -23,6 +24,7 @@ labels_map:
   rectangulo_ok: 3
   rectangulo_danado: 4
 
-excel:
-  file_path: "../dashboard/Dashboard_Vision.xlsm"
-  sheet_name: "BD_Inspecciones"
+hmi:
+  host: "0.0.0.0"
+  port: 8080
+  max_history: 100
