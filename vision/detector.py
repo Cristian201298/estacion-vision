@@ -6,185 +6,153 @@ from dataclasses import dataclass
 from typing import Any
 
 import cv2
+from inference_sdk import InferenceHTTPClient
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("vision.detector")
 
 
 @dataclass
 class DetectionResult:
     label: str
     code: int
-    confidence: int
+    confidence: float
     is_mock: bool = False
 
 
 class VisionDetector:
-    """Captura frames de cámara y clasifica piezas con Roboflow o en modo simulado."""
+    """Captura un frame y consulta el workflow de Roboflow bajo demanda (o simula)."""
 
     def __init__(
         self,
-        camera_source: int | str,
-        width: int,
-        height: int,
-        warmup_frames: int,
-        mock_mode: bool,
-        api_url: str,
-        api_key: str,
-        model_id: str,
-        confidence_threshold: float,
-        labels_map: dict[str, int],
+        camera_source: int | str = 0,
+        width: int = 1280,
+        height: int = 720,
+        warmup_frames: int = 3,
+        mock_mode: bool = False,
+        api_url: str = "https://detect.roboflow.com",
+        api_key: str = "",
+        workspace_name: str = "",
+        workflow_id: str = "",
+        model_id: str = "",
+        confidence_threshold: float = 0.65,
+        labels_map: dict[str, int] | None = None,
     ) -> None:
         self.camera_source = camera_source
         self.width = width
         self.height = height
-        self.warmup_frames = max(0, int(warmup_frames))
-        self.mock_mode = bool(mock_mode)
+        self.warmup_frames = warmup_frames
+        self.mock_mode = mock_mode
         self.api_url = api_url.rstrip("/")
         self.api_key = api_key
+        self.workspace_name = workspace_name
+        self.workflow_id = workflow_id
         self.model_id = model_id
-        self.confidence_threshold = float(confidence_threshold)
-        self.labels_map = {k.strip().lower(): int(v) for k, v in labels_map.items()}
+        self.confidence_threshold = confidence_threshold
+        self.labels_map = labels_map or {
+            "vacio": 0,
+            "cilindro_ok": 1,
+            "cilindro_danado": 2,
+            "rectangulo_ok": 3,
+            "rectangulo_danado": 4,
+        }
+
         self._cap: cv2.VideoCapture | None = None
-        self._rf_client: Any = None
+        self._client: InferenceHTTPClient | None = None
 
         if not self.mock_mode:
-            self._init_roboflow()
-
-    def _init_roboflow(self) -> None:
-        try:
-            from inference_sdk import InferenceHTTPClient
-
-            self._rf_client = InferenceHTTPClient(
+            if not self.api_key:
+                raise ValueError("Falta roboflow.api_key en config.yaml para modo real.")
+            if not self.workspace_name or not self.workflow_id:
+                raise ValueError(
+                    "Faltan roboflow.workspace_name o roboflow.workflow_id en config.yaml."
+                )
+            self._client = InferenceHTTPClient(
                 api_url=self.api_url,
                 api_key=self.api_key,
             )
-            logger.info("Cliente Roboflow inicializado para modelo: %s", self.model_id)
-        except Exception as exc:
-            logger.error("No se pudo inicializar InferenceHTTPClient de Roboflow: %s", exc)
-            raise
 
-    def open_camera(self) -> bool:
-        """Abre y configura la cámara si no está en modo simulación."""
-        if self.mock_mode:
-            return True
-        try:
-            if self._cap is not None and self._cap.isOpened():
-                return True
-            self._cap = cv2.VideoCapture(self.camera_source)
-            if not self._cap.isOpened():
-                logger.error("No se pudo abrir la cámara (%s)", self.camera_source)
-                return False
-            self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            return True
-        except Exception as exc:
-            logger.error("Error al abrir cámara: %s", exc)
-            return False
+    def _open_camera(self) -> cv2.VideoCapture:
+        if self._cap is None or not self._cap.isOpened():
+            src = int(self.camera_source) if str(self.camera_source).isdigit() else self.camera_source
+            cap = cv2.VideoCapture(src)
+            if not cap.isOpened():
+                raise RuntimeError(f"No se pudo abrir la camara: {self.camera_source}")
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            for _ in range(max(0, self.warmup_frames)):
+                cap.read()
+            self._cap = cap
+        return self._cap
 
     def close_camera(self) -> None:
-        if self._cap is not None:
-            try:
-                self._cap.release()
-            except Exception:
-                pass
-            self._cap = None
+        if self._cap is not None and self._cap.isOpened():
+            self._cap.release()
+        self._cap = None
 
-    def capture_frame(self):
-        """Descarta frames en buffer y captura el frame actual."""
-        if not self.open_camera() or self._cap is None:
-            return None
-        frame = None
-        for _ in range(self.warmup_frames + 1):
-            ok, current = self._cap.read()
-            if ok and current is not None:
-                frame = current
-        if frame is None:
-            logger.error("Falló la captura de frame desde la cámara")
+    def capture_frame(self) -> Any:
+        cap = self._open_camera()
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            raise RuntimeError("Error al capturar frame desde la camara.")
         return frame
 
-    def _run_mock_inference(self) -> DetectionResult:
-        """Simula una clasificación de las 5 etiquetas mientras no hay pesos entrenados."""
-        candidates = list(self.labels_map.items())
-        if not candidates:
-            return DetectionResult(label="vacio", code=0, confidence=99, is_mock=True)
-        chosen_label, chosen_code = random.choice(candidates)
-        conf_pct = random.randint(82, 99)
-        return DetectionResult(
-            label=chosen_label,
-            code=chosen_code,
-            confidence=conf_pct,
-            is_mock=True,
+    @staticmethod
+    def _extract_predictions(payload: Any) -> list[dict[str, Any]]:
+        """Busca recursivamente diccionarios de prediccion con 'class' y 'confidence'."""
+        found: list[dict[str, Any]] = []
+        if isinstance(payload, dict):
+            if "class" in payload and "confidence" in payload:
+                found.append(payload)
+            for val in payload.values():
+                found.extend(VisionDetector._extract_predictions(val))
+        elif isinstance(payload, list):
+            for item in payload:
+                found.extend(VisionDetector._extract_predictions(item))
+        return found
+
+    def _infer_workflow(self, frame: Any) -> tuple[str, float]:
+        assert self._client is not None
+        ok, buf = cv2.imencode(".jpg", frame)
+        if not ok:
+            raise RuntimeError("No se pudo codificar el frame a JPEG.")
+
+        import base64
+
+        b64_img = base64.b64encode(buf.tobytes()).decode("utf-8")
+        result = self._client.run_workflow(
+            workspace_name=self.workspace_name,
+            workflow_id=self.workflow_id,
+            images={"image": f"data:image/jpeg;base64,{b64_img}"},
+            use_cache=True,
         )
 
-    def _parse_roboflow_response(self, response: dict[str, Any]) -> DetectionResult | None:
-        """Extrae la predicción principal con mayor confianza y la mapea a código 0..4."""
-        predictions = response.get("predictions") or []
-        best_pred: dict[str, Any] | None = None
-        best_conf: float = -1.0
+        raw_result = result[0] if isinstance(result, list) and result else result
+        preds = self._extract_predictions(raw_result)
 
-        for pred in predictions:
-            conf = float(pred.get("confidence", 0.0))
-            if conf >= self.confidence_threshold and conf > best_conf:
+        best_label = "vacio"
+        best_conf = 0.0
+
+        for p in preds:
+            lbl = str(p.get("class", "")).strip().lower()
+            conf = float(p.get("confidence", 0.0))
+            if lbl in self.labels_map and conf >= self.confidence_threshold and conf > best_conf:
+                best_label = lbl
                 best_conf = conf
-                best_pred = pred
 
-        if best_pred is None:
-            # Si no hay detección sobre el umbral, se asume pallet vacío (código 0) si está mapeado
-            if "vacio" in self.labels_map:
-                return DetectionResult(
-                    label="vacio",
-                    code=self.labels_map["vacio"],
-                    confidence=int(round(max(0.0, best_conf) * 100)),
-                    is_mock=False,
-                )
-            return None
+        return best_label, best_conf
 
-        raw_class = str(best_pred.get("class", "")).strip().lower()
-        if raw_class not in self.labels_map:
-            logger.warning("Etiqueta '%s' no encontrada en labels_map", raw_class)
-            return None
-
-        return DetectionResult(
-            label=raw_class,
-            code=self.labels_map[raw_class],
-            confidence=int(round(best_conf * 100)),
-            is_mock=False,
-        )
-
-    def inspect(self) -> DetectionResult | None:
-        """Ejecuta una inspección completa (simulada o con Roboflow)."""
+    def inspect(self) -> DetectionResult:
         if self.mock_mode:
-            result = self._run_mock_inference()
-            logger.info(
-                "[MOCK] Detectado '%s' (código=%d, confianza=%d%%)",
-                result.label,
-                result.code,
-                result.confidence,
-            )
-            return result
-
-        if self._rf_client is None:
-            self._init_roboflow()
+            label = random.choice(list(self.labels_map.keys()))
+            conf = round(random.uniform(0.78, 0.99), 3)
+            code = self.labels_map[label]
+            res = DetectionResult(label=label, code=code, confidence=conf, is_mock=True)
+            logger.info("[MOCK] Inspeccion -> %s (codigo=%d, conf=%.2f)", res.label, res.code, res.confidence)
+            return res
 
         frame = self.capture_frame()
-        if frame is None:
-            return None
-
-        try:
-            response = self._rf_client.infer(frame, model_id=self.model_id)
-            if not isinstance(response, dict):
-                logger.error("Respuesta inesperada de Roboflow: %s", type(response))
-                return None
-            result = self._parse_roboflow_response(response)
-            if result is None:
-                return None
-            logger.info(
-                "Roboflow detectó '%s' (código=%d, confianza=%d%%)",
-                result.label,
-                result.code,
-                result.confidence,
-            )
-            return result
-        except Exception as exc:
-            logger.error("Error durante inferencia en Roboflow: %s", exc)
-            return None
+        label, conf = self._infer_workflow(frame)
+        code = self.labels_map.get(label, 0)
+        res = DetectionResult(label=label, code=code, confidence=conf, is_mock=False)
+        logger.info("Inspeccion -> %s (codigo=%d, conf=%.2f)", res.label, res.code, res.confidence)
+        return res
