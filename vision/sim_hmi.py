@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import cv2
 import yaml
 
 from detector import VisionDetector
@@ -35,6 +36,7 @@ def main() -> int:
     parser.add_argument("--cycles", type=int, default=10, help="Numero de ciclos a simular")
     parser.add_argument("--interval", type=float, default=1.5, help="Pausa entre ciclos (segundos)")
     parser.add_argument("--camera", type=str, default=None, help="Indice o fuente de camara (ej. 0 o 1)")
+    parser.add_argument("--real", action="store_true", help="Usa Roboflow real en lugar de mock")
     args = parser.parse_args()
 
     signal.signal(signal.SIGINT, _on_sigint)
@@ -59,14 +61,21 @@ def main() -> int:
     )
 
     cam_source = args.camera if args.camera is not None else cam_cfg.get("source", 0)
+    use_mock = not args.real
     cam_lock = threading.Lock()
+    overlay_lock = threading.Lock()
+    last_det: dict[str, Any] = {"label": "esperando", "conf": 0.0}
 
     detector = VisionDetector(
         camera_source=cam_source,
         width=int(cam_cfg.get("width", 1280)),
         height=int(cam_cfg.get("height", 720)),
         warmup_frames=int(cam_cfg.get("warmup_frames", 3)),
-        mock_mode=True,
+        mock_mode=use_mock,
+        api_url=str(rf_cfg.get("api_url", "https://detect.roboflow.com")),
+        api_key=str(rf_cfg.get("api_key", "")),
+        workspace_name=str(rf_cfg.get("workspace_name", "")),
+        workflow_id=str(rf_cfg.get("workflow_id", "")),
         confidence_threshold=float(rf_cfg.get("confidence_threshold", 0.65)),
         labels_map=labels_map,
     )
@@ -82,10 +91,27 @@ def main() -> int:
             try:
                 frm = detector.capture_frame()
                 hmi.update_camera_status(True, str(cam_source), "")
-                return frm
             except Exception as exc:
                 hmi.update_camera_status(False, str(cam_source), str(exc))
                 return None
+
+        with overlay_lock:
+            lbl = last_det["label"]
+            cnf = last_det["conf"]
+
+        annotated = frm.copy()
+        cv2.rectangle(annotated, (12, 12), (430, 52), (15, 23, 42), -1)
+        cv2.putText(
+            annotated,
+            f"Det: {lbl} ({cnf:.2f})",
+            (20, 39),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (34, 197, 94),
+            2,
+            cv2.LINE_AA,
+        )
+        return annotated
 
     hmi.set_frame_provider(get_frame)
     hmi.update_camera_status(False, str(cam_source), "Iniciando camara...")
@@ -96,7 +122,12 @@ def main() -> int:
 
     csv_logger = CsvLogger(log_dir="logs")
 
-    logger.info("Simulando %d ciclos. Abre http://localhost:%d en tu navegador.", args.cycles, hmi.port)
+    logger.info(
+        "Simulando %d ciclos (modo=%s). Abre http://localhost:%d en tu navegador.",
+        args.cycles,
+        "ROBOFLOW_REAL" if args.real else "MOCK",
+        hmi.port,
+    )
 
     try:
         for i in range(1, max(1, args.cycles) + 1):
@@ -117,6 +148,10 @@ def main() -> int:
             with cam_lock:
                 res = detector.inspect()
             dt = time.perf_counter() - t0
+
+            with overlay_lock:
+                last_det["label"] = res.label
+                last_det["conf"] = res.confidence
 
             csv_logger.log_inspection(
                 num_orden=num_orden,
