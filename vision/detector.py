@@ -1,6 +1,8 @@
 ﻿from __future__ import annotations
 
+import base64
 import logging
+import platform
 import random
 from dataclasses import dataclass
 from typing import Any
@@ -73,15 +75,39 @@ class VisionDetector:
 
     def _open_camera(self) -> cv2.VideoCapture:
         if self._cap is None or not self._cap.isOpened():
-            src = int(self.camera_source) if str(self.camera_source).isdigit() else self.camera_source
-            cap = cv2.VideoCapture(src)
+            src_str = str(self.camera_source).strip()
+            src: int | str = int(src_str) if src_str.isdigit() else self.camera_source
+
+            if platform.system() == "Windows" and isinstance(src, int):
+                cap = cv2.VideoCapture(src, cv2.CAP_DSHOW)
+                if not cap.isOpened():
+                    cap.release()
+                    cap = cv2.VideoCapture(src)
+            else:
+                cap = cv2.VideoCapture(src)
+
             if not cap.isOpened():
                 raise RuntimeError(f"No se pudo abrir la camara: {self.camera_source}")
+
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+
+            ok_test, frame_test = cap.read()
+            if not ok_test or frame_test is None:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                ok_test, frame_test = cap.read()
+                if not ok_test or frame_test is None:
+                    cap.release()
+                    raise RuntimeError(f"La camara {self.camera_source} abrio pero no entrego frames.")
+
             for _ in range(max(0, self.warmup_frames)):
                 cap.read()
+
             self._cap = cap
+            actual_w = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            actual_h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            logger.info("Camara abierta (%s) a %dx%d", self.camera_source, actual_w, actual_h)
         return self._cap
 
     def close_camera(self) -> None:
@@ -115,8 +141,6 @@ class VisionDetector:
         ok, buf = cv2.imencode(".jpg", frame)
         if not ok:
             raise RuntimeError("No se pudo codificar el frame a JPEG.")
-
-        import base64
 
         b64_img = base64.b64encode(buf.tobytes()).decode("utf-8")
         result = self._client.run_workflow(
