@@ -4,6 +4,7 @@ import argparse
 import logging
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Simulador local de HMI Web sin PLC")
     parser.add_argument("--cycles", type=int, default=10, help="Numero de ciclos a simular")
     parser.add_argument("--interval", type=float, default=1.5, help="Pausa entre ciclos (segundos)")
+    parser.add_argument("--live-cam", action="store_true", help="Muestra video real de la camara en la HMI")
+    parser.add_argument("--camera", type=str, default=None, help="Indice o fuente de camara (ej. 0 o 1)")
     args = parser.parse_args()
 
     signal.signal(signal.SIGINT, _on_sigint)
@@ -56,18 +59,12 @@ def main() -> int:
         },
     )
 
-    hmi = WebHmiServer(
-        host=str(hmi_cfg.get("host", "0.0.0.0")),
-        port=int(hmi_cfg.get("port", 8080)),
-        max_history=int(hmi_cfg.get("max_history", 100)),
-    )
-    hmi.start()
-
-    plc_ip = str(plc_cfg.get("ip_address", "192.168.1.10"))
-    hmi.update_plc_status(connected=False, ip=plc_ip, est_estado=0, est_cod_error=0)
+    cam_source = args.camera if args.camera is not None else cam_cfg.get("source", 0)
+    cam_lock = threading.Lock()
+    last_frame: list[Any] = [None]
 
     detector = VisionDetector(
-        camera_source=cam_cfg.get("source", 0),
+        camera_source=cam_source,
         width=int(cam_cfg.get("width", 1280)),
         height=int(cam_cfg.get("height", 720)),
         warmup_frames=int(cam_cfg.get("warmup_frames", 3)),
@@ -75,6 +72,29 @@ def main() -> int:
         confidence_threshold=float(rf_cfg.get("confidence_threshold", 0.65)),
         labels_map=labels_map,
     )
+
+    def get_frame() -> Any:
+        if not args.live_cam:
+            return None
+        with cam_lock:
+            try:
+                frm = detector.capture_frame()
+                last_frame[0] = frm
+                return frm
+            except Exception:
+                return last_frame[0]
+
+    hmi = WebHmiServer(
+        host=str(hmi_cfg.get("host", "0.0.0.0")),
+        port=int(hmi_cfg.get("port", 8080)),
+        max_history=int(hmi_cfg.get("max_history", 100)),
+        frame_provider=get_frame if args.live_cam else None,
+    )
+    hmi.start()
+
+    plc_ip = str(plc_cfg.get("ip_address", "192.168.1.10"))
+    hmi.update_plc_status(connected=False, ip=plc_ip, est_estado=0, est_cod_error=0)
+
     csv_logger = CsvLogger(log_dir="logs")
 
     logger.info("Simulando %d ciclos. Abre http://localhost:%d en tu navegador.", args.cycles, hmi.port)
@@ -95,7 +115,8 @@ def main() -> int:
                 est_cod_error=0,
             )
             t0 = time.perf_counter()
-            res = detector.inspect()
+            with cam_lock:
+                res = detector.inspect()
             dt = time.perf_counter() - t0
 
             csv_logger.log_inspection(
@@ -136,7 +157,8 @@ def main() -> int:
         while not _STOP:
             time.sleep(0.5)
     finally:
-        detector.close_camera()
+        with cam_lock:
+            detector.close_camera()
 
     return 0
 

@@ -3,6 +3,7 @@
 import logging
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -55,18 +56,9 @@ def main() -> int:
         },
     )
 
-    hmi_server = WebHmiServer(
-        host=str(hmi_cfg.get("host", "0.0.0.0")),
-        port=int(hmi_cfg.get("port", 8080)),
-        max_history=int(hmi_cfg.get("max_history", 100)),
-    )
-    hmi_server.start()
+    cam_lock = threading.Lock()
+    last_frame: list[Any] = [None]
 
-    plc = PlcClient(
-        ip_address=str(plc_cfg.get("ip_address", "192.168.1.10")),
-        poll_interval_sec=float(plc_cfg.get("poll_interval_sec", 0.05)),
-        heartbeat_interval_sec=float(plc_cfg.get("heartbeat_interval_sec", 0.5)),
-    )
     detector = VisionDetector(
         camera_source=cam_cfg.get("source", 0),
         width=int(cam_cfg.get("width", 1280)),
@@ -80,6 +72,29 @@ def main() -> int:
         model_id=str(rf_cfg.get("model_id", "")),
         confidence_threshold=float(rf_cfg.get("confidence_threshold", 0.65)),
         labels_map=labels_map,
+    )
+
+    def get_frame() -> Any:
+        with cam_lock:
+            try:
+                frm = detector.capture_frame()
+                last_frame[0] = frm
+                return frm
+            except Exception:
+                return last_frame[0]
+
+    hmi_server = WebHmiServer(
+        host=str(hmi_cfg.get("host", "0.0.0.0")),
+        port=int(hmi_cfg.get("port", 8080)),
+        max_history=int(hmi_cfg.get("max_history", 100)),
+        frame_provider=get_frame,
+    )
+    hmi_server.start()
+
+    plc = PlcClient(
+        ip_address=str(plc_cfg.get("ip_address", "192.168.1.10")),
+        poll_interval_sec=float(plc_cfg.get("poll_interval_sec", 0.05)),
+        heartbeat_interval_sec=float(plc_cfg.get("heartbeat_interval_sec", 0.5)),
     )
     csv_logger = CsvLogger(log_dir="logs")
 
@@ -115,7 +130,8 @@ def main() -> int:
                         est_cod_error=status.est_cod_error,
                     )
                     try:
-                        res = detector.inspect()
+                        with cam_lock:
+                            res = detector.inspect()
                         dt = time.perf_counter() - t0
                         if res is not None:
                             plc.write_result(code=res.code, error_code=0)
@@ -157,7 +173,8 @@ def main() -> int:
 
             time.sleep(poll_interval)
     finally:
-        detector.close_camera()
+        with cam_lock:
+            detector.close_camera()
         plc.disconnect()
 
     logger.info("Estacion de vision detenida correctamente.")
