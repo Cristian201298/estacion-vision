@@ -134,7 +134,7 @@ def main() -> int:
         cv2.rectangle(annotated, (12, 12), (520, 54), (15, 23, 42), -1)
         cv2.putText(
             annotated,
-            f"N40:4 -> [{code}] {lbl} ({cnf:.2f})",
+            f"N40:6 -> [{code}] {lbl} ({cnf:.2f})",
             (20, 40),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.75,
@@ -217,7 +217,7 @@ def main() -> int:
                     last_overlay["conf"] = float(res.confidence)
 
                 if plc.is_connected and plc._driver is not None:
-                    plc._driver.write(("N40:4", int(res.code)))
+                    plc._driver.write(("N40:6", int(res.code)))
                     plc._driver.write(("N40:6", 0))
                     plc._driver.write(("B41:0/1", 1))
 
@@ -240,7 +240,7 @@ def main() -> int:
                     is_mock=res.is_mock,
                 )
                 logger.info(
-                    "Inspeccion confirmada -> [%d] %s (conf=%.2f) escrito en N40:4",
+                    "Inspeccion confirmada -> [%d] %s (conf=%.2f) escrito en N40:6",
                     res.code,
                     res.label,
                     res.confidence,
@@ -265,3 +265,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

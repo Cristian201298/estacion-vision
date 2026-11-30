@@ -153,11 +153,12 @@ class PlcClient:
             # respetando las reglas de la plantilla (LAD 3 resetea B41:0/1 y B41:0/2)
             self._driver.write(("N40:6", int(error_code)))
             if error_code == 0:
-                self._driver.write(("N40:4", int(code)))
+                self._driver.write(("N40:6", int(code)))
                 self._driver.write(("B41:0/1", 1))
             else:
                 self._driver.write(("B41:0/2", 1))
         except Exception as exc:
             logger.warning("Error al escribir resultado en PLC: %s", exc)
             self._connected = False
+
 

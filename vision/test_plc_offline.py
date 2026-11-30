@@ -33,7 +33,7 @@ def _on_sigint(signum: int, frame: Any) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Prueba offline de PLC (N40:4) + Camara + HMI Web")
+    parser = argparse.ArgumentParser(description="Prueba offline de PLC (N40:6) + Camara + HMI Web")
     parser.add_argument("--camera", type=str, default=None, help="Indice de camara (ej. 1)")
     parser.add_argument("--interval", type=float, default=3.0, help="Segundos entre cada etiqueta simulada")
     parser.add_argument("--pulse-terminado", action="store_true", help="Activa tambien B41:0/1 (TERMINADO)")
@@ -98,7 +98,7 @@ def main() -> int:
         cv2.rectangle(annotated, (12, 12), (480, 54), (15, 23, 42), -1)
         cv2.putText(
             annotated,
-            f"N40:4 -> [{code}] {lbl}",
+            f"N40:6 -> [{code}] {lbl}",
             (20, 40),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.78,
@@ -139,11 +139,11 @@ def main() -> int:
 
             t0 = time.perf_counter()
             if plc.is_connected and plc._driver is not None:
-                plc._driver.write(("N40:4", int(code)))
+                plc._driver.write(("N40:6", int(code)))
                 if args.pulse_terminado:
                     plc._driver.write(("B41:0/1", 1))
-                rb = plc._driver.read("N40:4")
-                logger.info("PLC (%s) N40:4 escrito=%d | leido=%s (%s)", plc_ip, code, rb.value, label)
+                rb = plc._driver.read("N40:6")
+                logger.info("PLC (%s) N40:6 escrito=%d | leido=%s (%s)", plc_ip, code, rb.value, label)
             else:
                 logger.warning("PLC desconectado (%s), reintentando conexion...", plc_ip)
                 plc.connect()
@@ -198,3 +198,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
