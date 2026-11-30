@@ -1,98 +1,165 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
-import logging
+import csv
+import json
 import threading
 import time
-from collections import deque
-from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
-import cv2
-import numpy as np
 from flask import Flask, Response, jsonify, render_template_string
 
-logger = logging.getLogger("vision.hmi_server")
 
-HTML_TEMPLATE = """<!doctype html>
-<html lang="es">
+MAIN_HTML = """<!DOCTYPE html>
+<html lang="es" data-theme="dark">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>HMI Estacion de Vision - CIM</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Estacion de Vision</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --card: #1e293b;
-      --text: #f8fafc;
+      --bg: #0f1419;
+      --surface: #171e26;
+      --surface-2: #1e2732;
+      --text: #eef2f6;
       --muted: #94a3b8;
+      --border: #2c3846;
       --ok: #22c55e;
-      --warn: #f59e0b;
-      --bad: #ef4444;
-      --border: #334155;
+      --ok-bg: rgba(34, 197, 94, 0.15);
+      --warn: #eab308;
+      --warn-bg: rgba(234, 179, 8, 0.16);
+      --err: #ef4444;
+      --accent: #38bdf8;
+    }
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --ok: #16a34a;
+      --ok-bg: rgba(22, 163, 74, 0.12);
+      --warn: #ca8a04;
+      --warn-bg: rgba(202, 138, 4, 0.14);
+      --err: #dc2626;
+      --accent: #0284c7;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
       background: var(--bg);
       color: var(--text);
-      padding: 20px;
-    }
-    .header {
+      min-height: 100vh;
       display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
+      flex-direction: column;
+      transition: background 0.2s, color 0.2s;
+    }
+    header {
+      position: relative;
+      display: flex;
       align-items: center;
-      gap: 12px;
-      margin-bottom: 20px;
-      padding-bottom: 12px;
+      justify-content: center;
+      padding: 14px 20px;
+      background: var(--surface);
       border-bottom: 1px solid var(--border);
     }
-    .header h1 { margin: 0; font-size: 1.35rem; }
-    .badges { display: flex; flex-wrap: wrap; gap: 10px; }
-    .badge {
-      padding: 6px 12px;
-      border-radius: 999px;
+    header h1 {
+      margin: 0;
+      font-size: 1.35rem;
       font-weight: 700;
-      font-size: 0.82rem;
-      background: #334155;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      text-align: center;
     }
-    .badge.ok { background: rgba(34, 197, 94, 0.2); color: var(--ok); border: 1px solid var(--ok); }
-    .badge.bad { background: rgba(239, 68, 68, 0.2); color: var(--bad); border: 1px solid var(--bad); }
-    .main-layout {
-      display: grid;
-      grid-template-columns: minmax(300px, 480px) 1fr;
-      gap: 16px;
-      margin-bottom: 20px;
-    }
-    @media (max-width: 920px) {
-      .main-layout { grid-template-columns: 1fr; }
-    }
-    .cam-box {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
-    }
-    .cam-header {
+    .header-actions {
+      position: absolute;
+      right: 18px;
       display: flex;
-      justify-content: space-between;
-      align-items: center;
       gap: 8px;
-      margin-bottom: 10px;
+      align-items: center;
     }
-    .cam-header .label { color: var(--muted); font-size: 0.88rem; font-weight: 600; }
+    .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .layout {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 250px 1fr;
+      min-height: calc(100vh - 58px);
+    }
+    aside {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 18px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .side-title {
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .conn-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .conn-name { font-size: 0.9rem; font-weight: 600; }
+    .conn-sub { font-size: 0.75rem; color: var(--muted); }
+    .dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--err);
+    }
+    .dot.online { background: var(--ok); }
+    main {
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
     .cam-frame {
       width: 100%;
-      aspect-ratio: 16 / 9;
-      border-radius: 8px;
-      background: #090d16;
-      border: 1px solid var(--border);
+      max-width: 760px;
+      aspect-ratio: 4 / 3;
+      max-height: 440px;
+      background: #000;
+      border: 5px solid var(--border);
+      border-radius: 10px;
       overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: center;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .cam-frame.code-2 {
+      border-color: var(--ok);
+      box-shadow: 0 0 0 2px var(--ok-bg);
+    }
+    .cam-frame.code-3 {
+      border-color: var(--warn);
+      box-shadow: 0 0 0 2px var(--warn-bg);
     }
     .cam-frame img {
       width: 100%;
@@ -100,405 +167,458 @@ HTML_TEMPLATE = """<!doctype html>
       object-fit: contain;
       display: block;
     }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-      gap: 14px;
-      margin-bottom: 20px;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px;
-    }
-    .card .label { color: var(--muted); font-size: 0.8rem; margin-bottom: 6px; }
-    .card .val { font-size: 1.4rem; font-weight: 700; }
-    .sub { color: var(--muted); font-size: 0.8rem; margin-top: 6px; }
-    table {
+    .last-piece {
       width: 100%;
-      border-collapse: collapse;
-      background: var(--card);
+      max-width: 760px;
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 10px;
-      overflow: hidden;
+      padding: 16px 20px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      align-items: center;
+    }
+    .field-lbl {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .field-val {
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+    .tag-pill {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 6px;
+      font-weight: 800;
+      font-size: 1.1rem;
       border: 1px solid var(--border);
     }
-    th, td {
-      padding: 10px 12px;
-      text-align: left;
-      border-bottom: 1px solid var(--border);
-      font-size: 0.9rem;
+    .tag-2 {
+      color: var(--ok);
+      background: var(--ok-bg);
+      border-color: var(--ok);
     }
-    th { background: #172033; color: var(--muted); font-weight: 600; }
-    tr:last-child td { border-bottom: none; }
+    .tag-3 {
+      color: var(--warn);
+      background: var(--warn-bg);
+      border-color: var(--warn);
+    }
+    @media (max-width: 820px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { border-right: none; border-bottom: 1px solid var(--border); }
+      .last-piece { grid-template-columns: 1fr; }
+      .header-actions { position: static; margin-left: auto; }
+      header { justify-content: space-between; }
+      header h1 { font-size: 1.1rem; text-align: left; }
+    }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div>
-      <h1>Estacion de Vision Artificial — Celda CIM</h1>
-      <div class="sub" id="updated-at">Esperando datos...</div>
+  <header>
+    <h1>Estacion de Vision</h1>
+    <div class="header-actions">
+      <button class="btn" id="themeBtn" onclick="toggleTheme()">Tema: Oscuro</button>
+      <button class="btn" onclick="openHistoryWindow()">Historial</button>
     </div>
-    <div class="badges">
-      <div id="cam-badge-top" class="badge bad">CAMARA: DESCONECTADA</div>
-      <div id="plc-badge" class="badge bad">PLC: DESCONECTADO</div>
-    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <div class="side-title">Estado de Conexiones</div>
+      <div class="conn-item">
+        <div>
+          <div class="conn-name">PLC MicroLogix</div>
+          <div class="conn-sub" id="plcIpSub">192.168.1.14</div>
+        </div>
+        <span class="dot" id="plcDot"></span>
+      </div>
+      <div class="conn-item">
+        <div>
+          <div class="conn-name">Camara</div>
+          <div class="conn-sub" id="camSub">Sin senal</div>
+        </div>
+        <span class="dot" id="camDot"></span>
+      </div>
+      <div class="conn-item">
+        <div>
+          <div class="conn-name">Vision / Modelo</div>
+          <div class="conn-sub" id="visSub">En espera</div>
+        </div>
+        <span class="dot" id="visDot"></span>
+      </div>
+    </aside>
+
+    <main>
+      <div class="cam-frame" id="camFrame">
+        <img id="camImg" src="/video_feed" alt="Camara Estacion de Vision" />
+      </div>
+
+      <section class="last-piece">
+        <div>
+          <div class="field-lbl">Deteccion de Pieza</div>
+          <div class="field-val" id="pieceDetected">Sin deteccion</div>
+        </div>
+        <div>
+          <div class="field-lbl">Pieza / Clase</div>
+          <div class="field-val" id="pieceName">-</div>
+        </div>
+        <div>
+          <div class="field-lbl">Etiqueta N40:5</div>
+          <div><span class="tag-pill" id="tagBadge">-</span></div>
+        </div>
+      </section>
+    </main>
   </div>
-
-  <div class="main-layout">
-    <div class="cam-box">
-      <div class="cam-header">
-        <span class="label">Vista de Camara en Vivo</span>
-        <span id="cam-badge-box" class="badge bad">DESCONECTADA</span>
-      </div>
-      <div class="cam-frame">
-        <img id="cam-stream" src="/video_feed" alt="Vista de camara" />
-      </div>
-      <div class="sub" id="cam-detail">Fuente: -</div>
-    </div>
-
-    <div class="grid">
-      <div class="card" style="border-left: 4px solid #38bdf8;">
-        <div class="muted">Salida N40:5 (Control)</div>
-        <div id="n405Badge" style="font-size: 1.4rem; font-weight: 700; margin-top: 6px;">-</div>
-        <div id="n405Detail" class="muted" style="margin-top: 4px;">2 = OK (cil/rect ok) | 3 = Vacio/Danado</div>
-      </div>
- style="margin-bottom: 0;">
-      <div class="card">
-        <div class="label">Ultima Clasificacion (N40:4)</div>
-        <div class="val" id="last-label">-</div>
-        <div class="sub" id="last-meta">Codigo: - | Conf: -</div>
-      </div>
-      <div class="card">
-        <div class="label">Orden / Pallet</div>
-        <div class="val" id="order-pallet">- / -</div>
-        <div class="sub" id="ctrl-order">CTRL_ORDEN (N40:0): -</div>
-      </div>
-      <div class="card">
-        <div class="label">Estado Estacion (N40:5)</div>
-        <div class="val" id="est-estado">-</div>
-        <div class="sub" id="est-error">Error (N40:6): 0</div>
-      </div>
-      <div class="card">
-        <div class="label">Tiempo de Ciclo</div>
-        <div class="val" id="cycle-time">-</div>
-        <div class="sub" id="total-insp">Total inspecciones: 0</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="grid">
-    <div class="card"><div class="label">0 - Vacio</div><div class="val" id="c-vacio">0</div></div>
-    <div class="card"><div class="label">1 - Cilindro OK</div><div class="val" id="c-cil-ok">0</div></div>
-    <div class="card"><div class="label">2 - Cilindro Danado</div><div class="val" id="c-cil-bad">0</div></div>
-    <div class="card"><div class="label">3 - Rectangulo OK</div><div class="val" id="c-rect-ok">0</div></div>
-    <div class="card"><div class="label">4 - Rectangulo Danado</div><div class="val" id="c-rect-bad">0</div></div>
-  </div>
-
-  <table>
-    <thead>
-      <tr>
-        <th>Hora</th>
-        <th>Orden</th>
-        <th>Pallet</th>
-        <th>Etiqueta</th>
-        <th>Codigo</th>
-        <th>Confianza</th>
-        <th>Ciclo (s)</th>
-      </tr>
-    </thead>
-    <tbody id="history-body"></tbody>
-  </table>
 
   <script>
-    async function refreshState() {
-      try {
-        const res = await fetch('/api/state', { cache: 'no-store' });
-        if (!res.ok) return;
-        const d = await res.json();
+    const savedTheme = localStorage.getItem("hmi_theme") || "dark";
+    applyTheme(savedTheme);
 
-        document.getElementById('updated-at').textContent = 'Actualizado: ' + (d.timestamp || '-');
-
-        const plcBadge = document.getElementById('plc-badge');
-        if (d.plc_connected) {
-          plcBadge.textContent = 'PLC CONECTADO (' + (d.plc_ip || '') + ')';
-          plcBadge.className = 'badge ok';
-        } else {
-          plcBadge.textContent = 'PLC DESCONECTADO (' + (d.plc_ip || '') + ')';
-          plcBadge.className = 'badge bad';
-        }
-
-        const camTop = document.getElementById('cam-badge-top');
-        const camBox = document.getElementById('cam-badge-box');
-        const camDetail = document.getElementById('cam-detail');
-        if (d.camera_connected) {
-          camTop.textContent = 'CAMARA: CONECTADA';
-          camTop.className = 'badge ok';
-          camBox.textContent = 'CONECTADA';
-          camBox.className = 'badge ok';
-          camDetail.textContent = 'Fuente activa: ' + (d.camera_source ?? '-');
-        } else {
-          camTop.textContent = 'CAMARA: DESCONECTADA';
-          camTop.className = 'badge bad';
-          camBox.textContent = 'DESCONECTADA';
-          camBox.className = 'badge bad';
-          camDetail.textContent = 'Fuente: ' + (d.camera_source ?? '-') + (d.camera_error ? ' | ' + d.camera_error : '');
-        }
-
-        document.getElementById('last-label').textContent = d.last_label || '-';
-        document.getElementById('last-meta').textContent =
-          'Codigo: ' + (d.last_code ?? '-') + ' | Conf: ' + (d.last_confidence ?? '-');
-        document.getElementById('order-pallet').textContent =
-          (d.num_orden ?? '-') + ' / ' + (d.num_pallet ?? '-');
-        document.getElementById('ctrl-order').textContent =
-          'CTRL_ORDEN (N40:0): ' + (d.ctrl_orden ?? '-');
-        document.getElementById('est-estado').textContent = d.est_estado ?? '-';
-        document.getElementById('est-error').textContent =
-          'Error (N40:6): ' + (d.est_cod_error ?? 0);
-        document.getElementById('cycle-time').textContent =
-          d.last_cycle_seconds != null ? Number(d.last_cycle_seconds).toFixed(2) + ' s' : '-';
-        document.getElementById('total-insp').textContent =
-          'Total inspecciones: ' + (d.total_inspections ?? 0);
-
-        const counts = d.counts || {};
-        document.getElementById('c-vacio').textContent = counts.vacio ?? 0;
-        document.getElementById('c-cil-ok').textContent = counts.cilindro_ok ?? 0;
-        document.getElementById('c-cil-bad').textContent = counts.cilindro_danado ?? 0;
-        document.getElementById('c-rect-ok').textContent = counts.rectangulo_ok ?? 0;
-        document.getElementById('c-rect-bad').textContent = counts.rectangulo_danado ?? 0;
-
-        const tbody = document.getElementById('history-body');
-        tbody.innerHTML = '';
-        for (const row of (d.history || [])) {
-          const tr = document.createElement('tr');
-          tr.innerHTML =
-            '<td>' + (row.time || '') + '</td>' +
-            '<td>' + (row.num_orden ?? '') + '</td>' +
-            '<td>' + (row.num_pallet ?? '') + '</td>' +
-            '<td>' + (row.label || '') + '</td>' +
-            '<td>' + (row.code ?? '') + '</td>' +
-            '<td>' + (row.confidence != null ? Number(row.confidence).toFixed(2) : '') + '</td>' +
-            '<td>' + (row.cycle_seconds != null ? Number(row.cycle_seconds).toFixed(2) : '') + '</td>';
-          tbody.appendChild(tr);
-        }
-      } catch (err) {
-        console.error(err);
-      }
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      localStorage.setItem("hmi_theme", theme);
+      const btn = document.getElementById("themeBtn");
+      if (btn) btn.textContent = theme === "dark" ? "Tema: Oscuro" : "Tema: Claro";
     }
-    refreshState();
-    setInterval(refreshState, 1000);
+
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(cur === "dark" ? "light" : "dark");
+    }
+
+    function openHistoryWindow() {
+      window.open("/historial", "HistorialEstacionVision", "width=900,height=600,noopener");
+    }
+
+    let lastSeenKey = null;
+
+    async function pollState() {
+      try {
+        const res = await fetch("/api/state", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+
+        const plcOk = Boolean(data.plc_connected);
+        const camOk = Boolean(data.camera_connected);
+        const visOk = Boolean(data.vision_ready);
+
+        document.getElementById("plcDot").classList.toggle("online", plcOk);
+        document.getElementById("camDot").classList.toggle("online", camOk);
+        document.getElementById("visDot").classList.toggle("online", visOk);
+
+        if (data.plc_ip) document.getElementById("plcIpSub").textContent = data.plc_ip;
+        document.getElementById("camSub").textContent = camOk ? "Activa" : "Desconectada";
+        document.getElementById("visSub").textContent = visOk ? "Listo" : "Inactivo";
+
+        const lp = data.last_piece;
+        if (lp && lp.key && lp.key !== lastSeenKey) {
+          lastSeenKey = lp.key;
+          const tag = Number(lp.n40_5) === 2 ? 2 : 3;
+          const isPiece = Boolean(lp.detected);
+
+          document.getElementById("pieceDetected").textContent = isPiece ? "Pieza detectada" : "Sin pieza / Vacio";
+          document.getElementById("pieceName").textContent = lp.label || "-";
+
+          const badge = document.getElementById("tagBadge");
+          badge.textContent = tag === 2 ? "2 - OK" : "3 - VACIO / DANADO";
+          badge.className = "tag-pill " + (tag === 2 ? "tag-2" : "tag-3");
+
+          const frame = document.getElementById("camFrame");
+          frame.classList.remove("code-2", "code-3");
+          frame.classList.add(tag === 2 ? "code-2" : "code-3");
+        }
+      } catch (_) {}
+    }
+
+    setInterval(pollState, 300);
+    pollState();
   </script>
-
-<script>
-(function(){
-  function refreshN405(){
-    fetch("/api/state").then(r => r.json()).then(st => {
-      const hist = st.history || st.inspections || [];
-      const last = hist.length ? hist[0] : null;
-      const badge = document.getElementById("n405Badge");
-      const detail = document.getElementById("n405Detail");
-      if (!badge || !detail) return;
-      if (!last) {
-        badge.textContent = "-";
-        badge.style.color = "#94a3b8";
-        detail.textContent = "Esperando inspeccion...";
-        return;
-      }
-      const val = last.n40_5 ?? ((["cilindro_ok","rectangulo_ok"].includes((last.label||"").toLowerCase())) ? 2 : 3);
-      const isOk = Number(val) === 2;
-      badge.textContent = isOk ? "N40:5 = 2 (OK)" : "N40:5 = 3 (VACIO/DANADO)";
-      badge.style.color = isOk ? "#22c55e" : "#f59e0b";
-      detail.textContent = `Pieza: ${last.label || "-"} | Orden: ${last.num_orden ?? "-"} / Pallet: ${last.num_pallet ?? "-"}`;
-    }).catch(() => {});
-  }
-  setInterval(refreshN405, 500);
-  refreshN405();
-})();
-</script>
-
 </body>
 </html>
 """
 
 
-def _build_offline_placeholder(message: str = "CAMARA DESCONECTADA") -> Any:
-    img = np.zeros((360, 640, 3), dtype=np.uint8)
-    img[:] = (22, 15, 9)
-    cv2.rectangle(img, (16, 16), (624, 344), (68, 68, 239), 2)
-    cv2.putText(img, message, (135, 175), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (68, 68, 239), 2, cv2.LINE_AA)
-    cv2.putText(img, "Verifique indice USB / conexion", (175, 215), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 180, 180), 1, cv2.LINE_AA)
-    return img
+HISTORY_HTML = """<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Historial - Estacion de Vision</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #171e26;
+      --text: #eef2f6;
+      --muted: #94a3b8;
+      --border: #2c3846;
+      --ok: #22c55e;
+      --warn: #eab308;
+    }
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --ok: #16a34a;
+      --warn: #ca8a04;
+    }
+    body {
+      margin: 0;
+      padding: 18px;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    h2 { margin: 0 0 14px 0; font-size: 1.15rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    th, td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      font-size: 0.9rem;
+    }
+    th { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; }
+    .t2 { color: var(--ok); font-weight: 700; }
+    .t3 { color: var(--warn); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h2>Historial de Inspecciones ? Estacion de Vision</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Hora</th>
+        <th>Pieza / Clase</th>
+        <th>Etiqueta N40:5</th>
+        <th>Orden</th>
+        <th>Pallet</th>
+      </tr>
+    </thead>
+    <tbody id="histBody"></tbody>
+  </table>
+  <script>
+    const theme = localStorage.getItem("hmi_theme") || "dark";
+    document.documentElement.setAttribute("data-theme", theme);
 
-
-@dataclass
-class HmiState:
-    plc_connected: bool = False
-    plc_ip: str = ""
-    camera_connected: bool = False
-    camera_source: str = "-"
-    camera_error: str = ""
-    ctrl_orden: int = 0
-    num_orden: int = 0
-    num_pallet: int = 0
-    est_estado: int = 0
-    est_cod_error: int = 0
-    last_label: str = "-"
-    last_code: int | None = None
-    last_confidence: float | None = None
-    last_cycle_seconds: float | None = None
-    total_inspections: int = 0
-    timestamp: str = ""
-    counts: dict[str, int] = field(
-        default_factory=lambda: {
-            "vacio": 0,
-            "cilindro_ok": 0,
-            "cilindro_danado": 0,
-            "rectangulo_ok": 0,
-            "rectangulo_danado": 0,
-        }
-    )
-    history: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
+    async function loadHist() {
+      try {
+        const res = await fetch("/api/state", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+        const rows = d.history || [];
+        const body = document.getElementById("histBody");
+        body.innerHTML = rows.map(r => {
+          const n405 = Number(r.n40_5) === 2 ? 2 : 3;
+          const cls = n405 === 2 ? "t2" : "t3";
+          return `<tr>
+            <td>${r.timestamp || "-"}</td>
+            <td>${r.label || "-"}</td>
+            <td class="${cls}">${n405} (${n405 === 2 ? "OK" : "VACIO/DANADO"})</td>
+            <td>${r.num_orden ?? "-"}</td>
+            <td>${r.num_pallet ?? "-"}</td>
+          </tr>`;
+        }).join("");
+      } catch (_) {}
+    }
+    setInterval(loadHist, 1000);
+    loadHist();
+  </script>
+</body>
+</html>
+"""
 
 
 class WebHmiServer:
-    """Servidor HTTP ligero con Flask para visualizar el HMI y camara en red local."""
-
     def __init__(
         self,
         host: str = "0.0.0.0",
         port: int = 8080,
-        max_history: int = 100,
-        frame_provider: Callable[[], Any] | None = None,
-        stream_fps: float = 12.0,
+        plc_ip: str = "192.168.1.14",
+        log_dir: str | Path = "logs",
+        frame_provider: Callable[[], bytes | None] | None = None,
     ) -> None:
         self.host = host
         self.port = port
+        self.plc_ip = plc_ip
+        self.log_dir = Path(log_dir)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.csv_path = self.log_dir / "inspecciones.csv"
+        self.jsonl_path = self.log_dir / "inspecciones.jsonl"
         self._frame_provider = frame_provider
-        self._stream_delay = 1.0 / max(1.0, float(stream_fps))
+
         self._lock = threading.Lock()
-        self._state = HmiState(history=deque(maxlen=max_history))
-        self._app = Flask(__name__)
+        self._plc_connected = False
+        self._camera_connected = False
+        self._vision_ready = False
+        self._last_piece: dict[str, Any] | None = None
+        self._history: list[dict[str, Any]] = []
+        self._latest_jpeg: bytes | None = None
+        self._seq = 0
+
+        self.app = Flask(__name__)
         self._register_routes()
-        self._thread: threading.Thread | None = None
-
-    def set_frame_provider(self, provider: Callable[[], Any] | None) -> None:
-        with self._lock:
-            self._frame_provider = provider
-
-    def update_camera_status(self, connected: bool, source: str = "-", error: str = "") -> None:
-        with self._lock:
-            self._state.camera_connected = bool(connected)
-            self._state.camera_source = str(source)
-            self._state.camera_error = str(error)
-
-    def _mjpeg_generator(self) -> Any:
-        placeholder = _build_offline_placeholder()
-        while True:
-            with self._lock:
-                provider = self._frame_provider
-
-            frame = None
-            if provider is not None:
-                try:
-                    frame = provider()
-                except Exception:
-                    frame = None
-
-            out_frame = frame if frame is not None else placeholder
-            ok, buf = cv2.imencode(".jpg", out_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
-            if ok:
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n"
-                )
-
-            time.sleep(self._stream_delay)
+        self._server_thread: threading.Thread | None = None
 
     def _register_routes(self) -> None:
-        @self._app.get("/")
+        @self.app.get("/")
         def index() -> str:
-            return render_template_string(HTML_TEMPLATE)
+            return render_template_string(MAIN_HTML)
 
-        @self._app.get("/api/state")
+        @self.app.get("/historial")
+        def historial() -> str:
+            return render_template_string(HISTORY_HTML)
+
+        @self.app.get("/api/state")
         def api_state() -> Any:
             with self._lock:
-                data = asdict(self._state)
-                data["history"] = list(self._state.history)
-                return jsonify(data)
+                return jsonify(
+                    {
+                        "plc_ip": self.plc_ip,
+                        "plc_connected": self._plc_connected,
+                        "camera_connected": self._camera_connected,
+                        "vision_ready": self._vision_ready,
+                        "last_piece": self._last_piece,
+                        "history": list(reversed(self._history[-200:])),
+                    }
+                )
 
-        @self._app.get("/video_feed")
+        @self.app.get("/video_feed")
         def video_feed() -> Response:
+            def gen() -> Any:
+                while True:
+                    frame = self._get_jpeg()
+                    if frame:
+                        yield (
+                            b"--frame\r\n"
+                            b"Content-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
+                        )
+                    time.sleep(0.06)
+
             return Response(
-                self._mjpeg_generator(),
-                mimetype="multipart/x-mixed-replace; boundary=frame",
+                gen(), mimetype="multipart/x-mixed-replace; boundary=frame"
             )
 
-    def update_plc_status(
+    def _get_jpeg(self) -> bytes | None:
+        if self._frame_provider is not None:
+            try:
+                f = self._frame_provider()
+                if f:
+                    return f
+            except Exception:
+                pass
+        with self._lock:
+            return self._latest_jpeg
+
+    def set_frame(self, jpeg_bytes: bytes | None) -> None:
+        with self._lock:
+            self._latest_jpeg = jpeg_bytes
+            if jpeg_bytes:
+                self._camera_connected = True
+
+    def set_status(
         self,
-        connected: bool,
-        ip: str = "",
-        ctrl_orden: int = 0,
-        num_orden: int = 0,
-        num_pallet: int = 0,
-        est_estado: int = 0,
-        est_cod_error: int = 0,
+        plc_connected: bool | None = None,
+        camera_connected: bool | None = None,
+        vision_ready: bool | None = None,
+        plc_ip: str | None = None,
     ) -> None:
         with self._lock:
-            self._state.plc_connected = connected
-            if ip:
-                self._state.plc_ip = ip
-            self._state.ctrl_orden = ctrl_orden
-            self._state.num_orden = num_orden
-            self._state.num_pallet = num_pallet
-            self._state.est_estado = est_estado
-            self._state.est_cod_error = est_cod_error
-            self._state.timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if plc_connected is not None:
+                self._plc_connected = bool(plc_connected)
+            if camera_connected is not None:
+                self._camera_connected = bool(camera_connected)
+            if vision_ready is not None:
+                self._vision_ready = bool(vision_ready)
+            if plc_ip:
+                self.plc_ip = plc_ip
 
     def record_inspection(
         self,
+        num_orden: int = 0,
+        num_pallet: int = 0,
+        label: str = "",
+        code: int = 0,
+        confidence: float = 0.0,
+        cycle_seconds: float = 0.0,
         n40_5: int | None = None,
         n40_5_text: str | None = None,
-        num_orden: int,
-        num_pallet: int,
-        label: str,
-        code: int,
-        confidence: float,
-        cycle_seconds: float,
-    ) -> None:
-        now_full = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        now_time = datetime.now().strftime("%H:%M:%S")
+    ) -> dict[str, Any]:
+        lbl_norm = str(label or "").strip()
+        is_ok = lbl_norm.lower() in ("cilindro_ok", "rectangulo_ok")
+        resolved_n40_5 = 2 if is_ok else 3
+        if n40_5 in (2, 3):
+            resolved_n40_5 = int(n40_5)
+        detected = lbl_norm.lower() not in ("", "vacio", "pallet_vacio", "sin_deteccion")
+        ts = time.strftime("%H:%M:%S")
+
         with self._lock:
-            self._state.last_label = label
-            self._state.last_code = code
-            self._state.last_confidence = confidence
-            self._state.last_cycle_seconds = cycle_seconds
-            self._state.num_orden = num_orden
-            self._state.num_pallet = num_pallet
-            self._state.total_inspections += 1
-            self._state.timestamp = now_full
-            if label in self._state.counts:
-                self._state.counts[label] += 1
-            self._state.history.appendleft(
-                {
-                    "time": now_time,
-                    "num_orden": num_orden,
-                    "num_pallet": num_pallet,
-                    "label": label,
-                    "code": code,
-                    "confidence": confidence,
-                    "cycle_seconds": cycle_seconds,
-                }
-            )
+            self._seq += 1
+            entry = {
+                "key": f"{self._seq}-{time.monotonic_ns()}",
+                "timestamp": ts,
+                "num_orden": num_orden,
+                "num_pallet": num_pallet,
+                "label": lbl_norm or "vacio",
+                "code": int(code),
+                "confidence": round(float(confidence), 4),
+                "cycle_seconds": round(float(cycle_seconds), 3),
+                "n40_5": resolved_n40_5,
+                "n40_5_text": n40_5_text or ("2 - OK" if resolved_n40_5 == 2 else "3 - VACIO/DANADO"),
+                "detected": detected,
+            }
+            self._last_piece = {
+                "key": entry["key"],
+                "detected": detected,
+                "label": entry["label"],
+                "n40_5": resolved_n40_5,
+            }
+            self._history.append(entry)
+
+        self._append_logs(entry)
+        return entry
+
+    def _append_logs(self, entry: dict[str, Any]) -> None:
+        try:
+            write_header = not self.csv_path.exists()
+            with self.csv_path.open("a", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(
+                    f,
+                    fieldnames=[
+                        "timestamp",
+                        "num_orden",
+                        "num_pallet",
+                        "label",
+                        "code",
+                        "n40_5",
+                        "confidence",
+                        "cycle_seconds",
+                    ],
+                )
+                if write_header:
+                    writer.writeheader()
+                writer.writerow({k: entry.get(k) for k in writer.fieldnames})
+            with self.jsonl_path.open("a", encoding="utf-8") as jf:
+                jf.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
+        if self._server_thread and self._server_thread.is_alive():
             return
 
         def _run() -> None:
-            log = logging.getLogger("werkzeug")
-            log.setLevel(logging.WARNING)
-            logger.info("HMI Web HTTP disponible en http://%s:%d", self.host, self.port)
-            self._app.run(host=self.host, port=self.port, debug=False, use_reloader=False, threaded=True)
+            self.app.run(host=self.host, port=self.port, threaded=True, use_reloader=False)
 
-        self._thread = threading.Thread(target=_run, name="web-hmi-thread", daemon=True)
-        self._thread.start()
+        self._server_thread = threading.Thread(target=_run, daemon=True)
+        self._server_thread.start()
