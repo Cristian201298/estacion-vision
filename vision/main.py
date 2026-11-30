@@ -94,7 +94,7 @@ def main() -> int:
 
     cam_lock = threading.Lock()
     overlay_lock = threading.Lock()
-    last_overlay: dict[str, Any] = {"label": "esperando orden", "code": 0, "conf": 0.0}
+    last_overlay: dict[str, Any] = {"label": "esperando orden", "code": 0, "conf": 0.0, "n40_5": None, "n40_5_text": "-"}
 
     detector = VisionDetector(
         camera_source=cam_source,
@@ -225,14 +225,26 @@ def main() -> int:
                     else:
                         plc._driver.write(("B41:0/2", 1))
 
-                hmi.record_inspection(
-                    num_orden=status.num_orden,
-                    num_pallet=status.num_pallet,
-                    label=res.label,
-                    code=int(res.code),
-                    confidence=float(res.confidence),
-                    cycle_seconds=dt,
-                )
+                try:
+                    hmi.record_inspection(
+                        num_orden=status.num_orden,
+                        num_pallet=status.num_pallet,
+                        label=res.label,
+                        code=int(res.code),
+                        confidence=float(res.confidence),
+                        cycle_seconds=dt,
+                        n40_5=n40_5_val,
+                        n40_5_text=n40_5_label,
+                    )
+                except TypeError:
+                    hmi.record_inspection(
+                        num_orden=status.num_orden,
+                        num_pallet=status.num_pallet,
+                        label=res.label,
+                        code=int(res.code),
+                        confidence=float(res.confidence),
+                        cycle_seconds=dt,
+                    )
                 csv_logger.log_inspection(
                     num_orden=status.num_orden,
                     num_pallet=status.num_pallet,

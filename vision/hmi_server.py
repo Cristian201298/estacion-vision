@@ -157,7 +157,13 @@ HTML_TEMPLATE = """<!doctype html>
       <div class="sub" id="cam-detail">Fuente: -</div>
     </div>
 
-    <div class="grid" style="margin-bottom: 0;">
+    <div class="grid">
+      <div class="card" style="border-left: 4px solid #38bdf8;">
+        <div class="muted">Salida N40:5 (Control)</div>
+        <div id="n405Badge" style="font-size: 1.4rem; font-weight: 700; margin-top: 6px;">-</div>
+        <div id="n405Detail" class="muted" style="margin-top: 4px;">2 = OK (cil/rect ok) | 3 = Vacio/Danado</div>
+      </div>
+ style="margin-bottom: 0;">
       <div class="card">
         <div class="label">Ultima Clasificacion (N40:4)</div>
         <div class="val" id="last-label">-</div>
@@ -282,6 +288,34 @@ HTML_TEMPLATE = """<!doctype html>
     refreshState();
     setInterval(refreshState, 1000);
   </script>
+
+<script>
+(function(){
+  function refreshN405(){
+    fetch("/api/state").then(r => r.json()).then(st => {
+      const hist = st.history || st.inspections || [];
+      const last = hist.length ? hist[0] : null;
+      const badge = document.getElementById("n405Badge");
+      const detail = document.getElementById("n405Detail");
+      if (!badge || !detail) return;
+      if (!last) {
+        badge.textContent = "-";
+        badge.style.color = "#94a3b8";
+        detail.textContent = "Esperando inspeccion...";
+        return;
+      }
+      const val = last.n40_5 ?? ((["cilindro_ok","rectangulo_ok"].includes((last.label||"").toLowerCase())) ? 2 : 3);
+      const isOk = Number(val) === 2;
+      badge.textContent = isOk ? "N40:5 = 2 (OK)" : "N40:5 = 3 (VACIO/DANADO)";
+      badge.style.color = isOk ? "#22c55e" : "#f59e0b";
+      detail.textContent = `Pieza: ${last.label || "-"} | Orden: ${last.num_orden ?? "-"} / Pallet: ${last.num_pallet ?? "-"}`;
+    }).catch(() => {});
+  }
+  setInterval(refreshN405, 500);
+  refreshN405();
+})();
+</script>
+
 </body>
 </html>
 """
@@ -422,6 +456,8 @@ class WebHmiServer:
 
     def record_inspection(
         self,
+        n40_5: int | None = None,
+        n40_5_text: str | None = None,
         num_orden: int,
         num_pallet: int,
         label: str,
