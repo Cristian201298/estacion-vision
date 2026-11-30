@@ -216,10 +216,14 @@ def main() -> int:
                     last_overlay["code"] = int(res.code)
                     last_overlay["conf"] = float(res.confidence)
 
+                is_ok = int(res.code) != 0 and str(res.label).lower() != "vacio"
+                n40_5_val = 2 if is_ok else 3
                 if plc.is_connected and plc._driver is not None:
-                    plc._driver.write(("N40:6", int(res.code)))
-                    plc._driver.write(("N40:6", 0))
-                    plc._driver.write(("B41:0/1", 1))
+                    plc._driver.write(("N40:5", n40_5_val))
+                    if is_ok:
+                        plc._driver.write(("B41:0/1", 1))
+                    else:
+                        plc._driver.write(("B41:0/2", 1))
 
                 hmi.record_inspection(
                     num_orden=status.num_orden,
