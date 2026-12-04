@@ -188,3 +188,15 @@ class Station:
         elif not pending.warned:
             pending.warned = True
             logger.warning("El PLC no recibio el veredicto (%s); se reintenta mientras ARRANCAR siga encendido", verdict.text)
+
+
+def settings_from_config(cfg: Mapping[str, Any]) -> InspectionSettings:
+    """Lee la seccion `inspection` de config.yaml; lo que falte toma su valor por defecto."""
+    section = cfg.get("inspection") or {}
+    defaults = InspectionSettings()
+    piece_types = section.get("piece_types") or defaults.piece_types
+    return InspectionSettings(
+        max_samples=max(1, int(section.get("max_samples", defaults.max_samples))),
+        max_seconds=float(section.get("max_seconds", defaults.max_seconds)),
+        piece_types={int(code): str(name) for code, name in piece_types.items()},
+    )

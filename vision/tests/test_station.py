@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from fakes import FakeClock, FakeHmi, FakeRecorder, FakeSampler, FakeStationPlc
-from station import InspectionSettings, Station
+from station import InspectionSettings, Station, settings_from_config
 from verdict import FAULT_DAMAGED, FAULT_EMPTY, FAULT_NO_MAJORITY, FAULT_VISION_ERROR, FAULT_WRONG_TYPE
 
 
@@ -290,3 +290,25 @@ def test_should_record_a_good_piece_as_ok() -> None:
 
     assert bench.hmi.inspections[0]["n40_5"] == 2
     assert bench.hmi.inspections[0]["n40_5_text"] == "2 - OK"
+
+
+def test_should_use_the_default_inspection_settings_without_a_config_section() -> None:
+    settings = settings_from_config({})
+
+    assert settings.max_samples == 5
+    assert settings.max_seconds == 10.0
+    assert settings.piece_types == {1: "cilindro", 2: "rectangulo"}
+
+
+def test_should_read_the_inspection_settings_from_the_config() -> None:
+    settings = settings_from_config(
+        {"inspection": {"max_samples": 7, "max_seconds": 4, "piece_types": {"1": "rectangulo", 2: "cilindro"}}}
+    )
+
+    assert settings.max_samples == 7
+    assert settings.max_seconds == 4.0
+    assert settings.piece_types == {1: "rectangulo", 2: "cilindro"}
+
+
+def test_should_take_at_least_one_reading() -> None:
+    assert settings_from_config({"inspection": {"max_samples": 0}}).max_samples == 1

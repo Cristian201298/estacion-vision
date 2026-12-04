@@ -21,6 +21,18 @@ roboflow:
   workflow_id: "tu-workflow"
   confidence_threshold: 0.65
 
+inspection:
+  # Lecturas por inspeccion (sin contar la primera, que se descarta).
+  # Se corta antes si una etiqueta ya tiene mas de la mitad.
+  max_samples: 5
+  # Tope de tiempo. Debe ser menor que el limite de trabajo del PLC (T4:0, 20 s).
+  max_seconds: 10
+  # N40:2 de la orden -> tipo de pieza que debe venir en el pallet.
+  # Una pieza buena de otro tipo se rechaza. Con otro valor no se compara.
+  piece_types:
+    1: cilindro
+    2: rectangulo
+
 labels_map:
   vacio: 0
   cilindro_ok: 1
