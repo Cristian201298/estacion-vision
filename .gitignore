@@ -26,3 +26,5 @@ Thumbs.db
 # Logs locales y respaldos automaticos de RSLogix 500
 vision/logs/
 plc/*_BAK*.RSS
+
+vision/config.yaml
