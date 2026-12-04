@@ -312,3 +312,91 @@ def test_should_read_the_inspection_settings_from_the_config() -> None:
 
 def test_should_take_at_least_one_reading() -> None:
     assert settings_from_config({"inspection": {"max_samples": 0}}).max_samples == 1
+
+
+def test_should_record_the_inspection_only_after_the_plc_took_the_verdict() -> None:
+    bench = Bench("cilindro_ok")
+    bench.plc.order()
+    bench.plc.refuse_reports = True
+
+    bench.poll(2)
+    assert bench.hmi.inspections == []
+    assert bench.recorder.rows == []
+
+    bench.plc.refuse_reports = False
+    bench.poll()
+    assert len(bench.hmi.inspections) == 1
+    assert len(bench.recorder.rows) == 1
+
+
+def test_should_deliver_the_verdict_even_if_the_csv_cannot_be_written() -> None:
+    bench = Bench("cilindro_ok")
+    bench.recorder.fail_with = PermissionError("inspecciones.csv abierto en Excel")
+    bench.plc.order()
+
+    bench.poll(2)
+
+    assert bench.plc.done_reports == 1
+    assert len(bench.hmi.inspections) == 1
+
+
+def test_should_not_give_the_verdict_of_one_order_to_the_next() -> None:
+    bench = Bench("cilindro_ok", max_samples=5)
+    bench.plc.order(num_orden=7, num_pallet=3, parametro=1)
+    bench.plc.reorder_at_read = 3
+
+    bench.poll()
+
+    assert bench.plc.done_reports == 0
+    assert bench.plc.fault_reports == []
+    assert bench.hmi.inspections == []
+
+
+def test_should_inspect_the_next_order_with_its_own_readings() -> None:
+    bench = Bench("cilindro_ok", max_samples=5)
+    bench.plc.order(num_orden=7, num_pallet=3, parametro=1)
+    bench.plc.reorder_at_read = 3
+    bench.poll()
+
+    bench.poll()
+
+    rectangular_ordered = [FAULT_WRONG_TYPE]
+    assert bench.plc.fault_reports == rectangular_ordered
+    assert bench.hmi.inspections[0]["num_orden"] == 8
+
+
+def test_should_not_report_once_the_plc_work_limit_has_passed() -> None:
+    bench = Bench("cilindro_ok", plc_work_limit_seconds=20.0)
+    bench.sampler.seconds_each = 25.0
+    bench.plc.order()
+
+    bench.poll()
+
+    assert bench.plc.done_reports == 0
+    assert bench.plc.fault_reports == []
+
+
+def test_should_not_report_a_vision_error_for_an_order_that_is_gone() -> None:
+    bench = Bench("cilindro_ok")
+    bench.sampler.fail_with = RuntimeError("camara desconectada")
+    bench.plc.order()
+    bench.plc.withdraw_at_read = 2
+
+    bench.poll()
+
+    assert bench.plc.fault_reports == []
+
+
+def test_should_drop_a_kept_verdict_once_the_plc_work_limit_has_passed() -> None:
+    bench = Bench("cilindro_ok", plc_work_limit_seconds=20.0)
+    bench.plc.order()
+    bench.plc.refuse_reports = True
+    bench.poll()
+    readings_for_first_inspection = bench.sampler.calls
+
+    bench.clock.now += 21.0
+    bench.plc.refuse_reports = False
+    bench.poll()
+
+    assert bench.sampler.calls == 2 * readings_for_first_inspection
+    assert bench.plc.done_reports == 1

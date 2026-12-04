@@ -19,11 +19,21 @@ logger = logging.getLogger("vision.station")
 # N40:2 de la orden -> tipo de pieza que Control espera en el pallet.
 DEFAULT_PIECE_TYPES: Mapping[int, str] = {1: "cilindro", 2: "rectangulo"}
 
+# Orden, pallet y tipo de pieza: lo que distingue una orden de la siguiente.
+OrderKey = tuple[int, int, int]
+
+
+def _key_of(status: Any) -> OrderKey:
+    return (status.num_orden, status.num_pallet, status.parametro)
+
 
 @dataclass(frozen=True)
 class InspectionSettings:
     max_samples: int = 5
     max_seconds: float = 10.0
+    # Preset de T4:0 en el LAD 4 del PLC. Pasado ese tiempo el PLC ya cerro la
+    # orden con la falla 101, asi que Python no debe contestarla.
+    plc_work_limit_seconds: float = 20.0
     piece_types: Mapping[int, str] = field(default_factory=lambda: dict(DEFAULT_PIECE_TYPES))
 
 
@@ -31,8 +41,13 @@ class InspectionSettings:
 class _Pending:
     """Veredicto ya decidido que el PLC todavia no recibe."""
 
-    order: tuple[int, int]
+    order: OrderKey
     verdict: Verdict
+    started: float
+    status: Any
+    vote: Vote | None = None
+    seconds: float = 0.0
+    recorded: bool = False
     warned: bool = False
 
 
@@ -83,20 +98,20 @@ class Station:
                 self.hmi.set_ui_state("IDLE")
             return
 
-        order = (status.num_orden, status.num_pallet)
-        if self._pending is not None and self._pending.order != order:
-            self._pending = None
+        if self._pending is not None:
+            another_order = self._pending.order != _key_of(status)
+            if another_order or self._too_late(self._pending.started):
+                self._pending = None
 
         if self._pending is None:
-            verdict = self._inspect(status)
-            if verdict is None:
+            self._pending = self._inspect(status)
+            if self._pending is None:
                 return
-            self._pending = _Pending(order, verdict)
 
         self._report(self._pending)
 
-    def _inspect(self, status: Any) -> Verdict | None:
-        """Devuelve el veredicto, o None si Control retiro la orden a media inspeccion."""
+    def _inspect(self, status: Any) -> _Pending | None:
+        """Devuelve el veredicto, o None si la orden ya no espera respuesta."""
         self.hmi.set_ui_state("WORKING")
         logger.info(
             "ARRANCAR encendido -> Orden=%d, Pallet=%d, Pieza pedida=%d",
@@ -104,30 +119,46 @@ class Station:
             status.num_pallet,
             status.parametro,
         )
+        order = _key_of(status)
         started = self.clock()
         try:
-            readings = self._collect(started)
+            readings = self._collect(order, started)
         except Exception as exc:
             logger.error("Error de camara o del modelo durante la inspeccion: %s", exc)
+            if not self._order_still_waits(order, started):
+                logger.info("La orden %d ya no espera respuesta: no se reporta el error", status.num_orden)
+                return None
             self.hmi.set_ui_state("DECIDED_DENIED")
-            return Verdict(ok=False, fault_code=FAULT_VISION_ERROR)
+            return _Pending(order, Verdict(ok=False, fault_code=FAULT_VISION_ERROR), started, status)
 
         if readings is None:
-            logger.info("Control retiro la orden %d: inspeccion abandonada, no se reporta", status.num_orden)
+            logger.info("La orden %d ya no espera respuesta: inspeccion abandonada, no se reporta", status.num_orden)
             return None
 
         result = vote(readings)
         verdict = decide(result, self.settings.piece_types.get(status.parametro))
-        self._record(status, result, verdict, self.clock() - started)
-        return verdict
+        seconds = self.clock() - started
+        if self.on_vote is not None:
+            self.on_vote(result)
+        logger.info(
+            "Inspeccion decidida -> [%d] %s (conf=%.2f, lecturas=%d, %.1f s) -> %s",
+            result.code,
+            result.label,
+            result.confidence,
+            result.samples,
+            seconds,
+            verdict.text,
+        )
+        return _Pending(order, verdict, started, status, vote=result, seconds=seconds)
 
-    def _collect(self, started: float) -> list[Any] | None:
+    def _collect(self, order: OrderKey, started: float) -> list[Any] | None:
         # La primera lectura se descarta: la pieza todavia se esta asentando.
         self.sample()
 
         readings: list[Any] = []
+        # max_seconds impide empezar lecturas nuevas; no corta una que ya empezo.
         while len(readings) < self.settings.max_samples and self.clock() - started < self.settings.max_seconds:
-            if not self._order_still_active():
+            if not self._order_still_waits(order, started):
                 return None
             reading = self.sample()
             readings.append(reading)
@@ -136,58 +167,73 @@ class Station:
             if is_settled(readings, self.settings.max_samples):
                 break
 
-        if not self._order_still_active():
+        if not self._order_still_waits(order, started):
             return None
         return readings
 
-    def _order_still_active(self) -> bool:
-        status = self.plc.read_status()
-        # Si el PLC no contesta no se sabe: se sigue, y el reporte se reintenta.
-        return status is None or bool(status.arrancar)
+    def _too_late(self, started: float) -> bool:
+        return self.clock() - started >= self.settings.plc_work_limit_seconds
 
-    def _record(self, status: Any, result: Vote, verdict: Verdict, seconds: float) -> None:
-        n40_5 = 2 if verdict.ok else 3
-        n40_5_text = "2 - OK" if verdict.ok else f"3 - DENEGADO ({verdict.text})"
-        if self.on_vote is not None:
-            self.on_vote(result)
-        self.hmi.record_inspection(
-            num_orden=status.num_orden,
-            num_pallet=status.num_pallet,
-            label=result.label,
-            code=result.code,
-            confidence=result.confidence,
-            cycle_seconds=seconds,
-            n40_5=n40_5,
-            n40_5_text=n40_5_text,
-        )
-        self.recorder.log_inspection(
-            num_orden=status.num_orden,
-            num_pallet=status.num_pallet,
-            parametro=status.parametro,
-            label=result.label,
-            code=result.code,
-            confidence=result.confidence,
-            cycle_seconds=seconds,
-            is_mock=result.is_mock,
-        )
-        logger.info(
-            "Inspeccion decidida -> [%d] %s (conf=%.2f, lecturas=%d, %.1f s) -> %s",
-            result.code,
-            result.label,
-            result.confidence,
-            result.samples,
-            seconds,
-            n40_5_text,
-        )
+    def _order_still_waits(self, order: OrderKey, started: float) -> bool:
+        """True si la orden que se esta inspeccionando sigue esperando respuesta.
+
+        ARRANCAR encendido no basta: mientras una lectura estaba detenida, el
+        PLC pudo cerrar esta orden y Control pedir la siguiente.
+        """
+        if self._too_late(started):
+            return False
+        status = self.plc.read_status()
+        if status is None:
+            # Si el PLC no contesta no se sabe: se sigue, y el reporte se reintenta.
+            return True
+        return bool(status.arrancar) and _key_of(status) == order
 
     def _report(self, pending: _Pending) -> None:
         verdict = pending.verdict
         delivered = self.plc.report_done() if verdict.ok else self.plc.report_fault(verdict.fault_code)
         if delivered:
             logger.info("Veredicto entregado al PLC: %s", verdict.text)
+            self._record(pending)
         elif not pending.warned:
             pending.warned = True
             logger.warning("El PLC no recibio el veredicto (%s); se reintenta mientras ARRANCAR siga encendido", verdict.text)
+
+    def _record(self, pending: _Pending) -> None:
+        """Guarda la inspeccion una sola vez, ya que el PLC recibio el veredicto.
+
+        Un fallo al guardar (por ejemplo, el CSV abierto en Excel) no debe
+        detener la estacion: el PLC ya tiene su respuesta.
+        """
+        if pending.recorded or pending.vote is None:
+            return
+        pending.recorded = True
+        status, result, verdict = pending.status, pending.vote, pending.verdict
+        try:
+            self.hmi.record_inspection(
+                num_orden=status.num_orden,
+                num_pallet=status.num_pallet,
+                label=result.label,
+                code=result.code,
+                confidence=result.confidence,
+                cycle_seconds=pending.seconds,
+                n40_5=2 if verdict.ok else 3,
+                n40_5_text="2 - OK" if verdict.ok else f"3 - DENEGADO ({verdict.text})",
+            )
+        except Exception as exc:
+            logger.error("No se pudo guardar la inspeccion en la auditoria de la HMI: %s", exc)
+        try:
+            self.recorder.log_inspection(
+                num_orden=status.num_orden,
+                num_pallet=status.num_pallet,
+                parametro=status.parametro,
+                label=result.label,
+                code=result.code,
+                confidence=result.confidence,
+                cycle_seconds=pending.seconds,
+                is_mock=result.is_mock,
+            )
+        except Exception as exc:
+            logger.error("No se pudo guardar la inspeccion en el CSV: %s", exc)
 
 
 def settings_from_config(cfg: Mapping[str, Any]) -> InspectionSettings:
@@ -198,5 +244,6 @@ def settings_from_config(cfg: Mapping[str, Any]) -> InspectionSettings:
     return InspectionSettings(
         max_samples=max(1, int(section.get("max_samples", defaults.max_samples))),
         max_seconds=float(section.get("max_seconds", defaults.max_seconds)),
+        plc_work_limit_seconds=float(section.get("plc_work_limit_seconds", defaults.plc_work_limit_seconds)),
         piece_types={int(code): str(name) for code, name in piece_types.items()},
     )

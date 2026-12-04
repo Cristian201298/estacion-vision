@@ -47,7 +47,7 @@ Al volver el latido, NO_DISPONIBLE se apaga en ese scan y LAD 3 regresa a 0 cuan
 
 El latido corre en un hilo aparte, asi que puede seguir vivo aunque la inspeccion se haya quedado esperando a la camara o a internet. Si ARRANCAR lleva 20 s encendido sin respuesta, el PLC enciende FALLA con el codigo 101. LAD 3 pasa a 3, apaga ARRANCAR y Control suelta el pallet.
 
-Python tiene su propio tope de 10 s (`inspection.max_seconds` en `config.yaml`). Ese valor debe quedar por debajo de los 20 s del PLC.
+Python deja de empezar lecturas nuevas a los 10 s (`inspection.max_seconds` en `config.yaml`) y no contesta una orden que lleve mas de 20 s (`inspection.plc_work_limit_seconds`): para entonces el PLC ya la cerro con el 101, y si ARRANCAR esta encendido es por la orden siguiente. Si se cambia el preset de `T4:0`, hay que poner el mismo valor en `plc_work_limit_seconds`.
 
 ### Rung 0005: orden retirada a media inspeccion
 

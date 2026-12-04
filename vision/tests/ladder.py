@@ -25,6 +25,7 @@ class LadderPlc:
         self.work_timer = 0.0
         self.heartbeat_on_timer = 0.0
         self.heartbeat_off_timer = 0.0
+        self.now = 0.0
         self.scan()
 
     # --- lo que hace la estacion de control con sus dos MSG -----------------
@@ -55,6 +56,7 @@ class LadderPlc:
         self._lad3_comunicacion()
         self._lad4_rutina(SCAN_SECONDS)
         self.first_scan = False
+        self.now += SCAN_SECONDS
 
     def _lad3_comunicacion(self) -> None:
         n40 = self.n40

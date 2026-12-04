@@ -56,17 +56,18 @@ El LAD 4 del PLC vigila a Python con seis rungs: latido, límite de trabajo y or
 
 1. **Disparo:** la inspección empieza cuando `ARRANCAR` (`B41:0/0`) está en `1` y todavía no hay respuesta.
 2. **Descarte inicial:** la primera lectura se descarta, porque la pieza aún se está asentando.
-3. **Muestreo:** se toman hasta `max_samples` lecturas (5). Se corta antes en cuanto una etiqueta tiene más de la mitad (3 de 5), o al pasar `max_seconds` (10 s).
-4. **Orden retirada:** entre lecturas se revisa `ARRANCAR`. Si Control retiró la orden, la inspección se abandona y Python no escribe nada; el PLC cierra el ciclo con el código `6`.
+3. **Muestreo:** se toman hasta `max_samples` lecturas (5). Se corta antes en cuanto una etiqueta tiene más de la mitad (3 de 5). Pasados `max_seconds` (10 s) ya no se empiezan lecturas nuevas; una lectura que ya empezó no se interrumpe.
+4. **Orden retirada o cambiada:** entre lecturas, y otra vez antes de contestar, se revisa que `ARRANCAR` siga en `1` y que orden, pallet y tipo de pieza sean los mismos que al empezar. Si no, la inspección se abandona y Python no escribe nada; cuando Control retiró la orden, el PLC cierra el ciclo con el código `6`. Tampoco se contesta si pasaron `plc_work_limit_seconds` (20 s): el PLC ya cerró esa orden con el código `101`.
 5. **Votación por mayoría simple:** gana la etiqueta con más lecturas. Un empate se rechaza (código `4`).
 6. **Veredicto:**
    * `cilindro_ok` o `rectangulo_ok` del tipo pedido en `N40:2` -> `TERMINADO`.
    * Pieza buena de otro tipo -> `FALLA` con código `3`. Si `N40:2` no es `1` ni `2`, el tipo no se compara.
    * `cilindro_danado` o `rectangulo_danado` -> `FALLA` con código `1`.
    * `vacio` -> `FALLA` con código `2`.
-7. **Entrega:** si el PLC no recibe el veredicto, Python lo guarda y reintenta sin volver a inspeccionar, mientras `ARRANCAR` siga en `1` para la misma orden.
+7. **Entrega:** si el PLC no recibe el veredicto, Python lo guarda y reintenta sin volver a inspeccionar, mientras `ARRANCAR` siga en `1` para la misma orden y no hayan pasado los 20 s.
+8. **Registro:** la inspección se guarda en la auditoría y en el CSV cuando el PLC recibe el veredicto. Si el archivo no se puede escribir (por ejemplo, el CSV abierto en Excel), se avisa en la consola y la estación sigue.
 
-Los valores de `max_samples`, `max_seconds` y la tabla de tipos de pieza están en la sección `inspection` de `config.yaml`.
+Los valores de `max_samples`, `max_seconds`, `plc_work_limit_seconds` y la tabla de tipos de pieza están en la sección `inspection` de `config.yaml`.
 
 ## Máquina de Estados de la HMI
 
