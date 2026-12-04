@@ -82,3 +82,127 @@ class FakeDriver:
             if self.on_write is not None:
                 self.on_write(address, value)
         return done[0] if len(done) == 1 else done
+
+
+class FakeStationPlc:
+    """PLC de estacion visto desde Python, con el LAD 3 de la plantilla.
+
+    Imita lo que hace la comunicacion: una orden enciende ARRANCAR, TERMINADO o
+    FALLA cierran el trabajo y apagan ARRANCAR, y retirar la orden a media
+    tarea solo apaga ARRANCAR.
+    """
+
+    ip_address = "192.168.1.14"
+
+    def __init__(self) -> None:
+        from plc_client import PlcStatus
+
+        self._status_type = PlcStatus
+        self.state = PlcStatus()
+        self.offline = False
+        self.refuse_reports = False
+        self.done_reports = 0
+        self.fault_reports: list[int] = []
+        self.reads = 0
+        self.withdraw_at_read: int | None = None
+
+    def order(self, num_orden: int = 7, num_pallet: int = 3, parametro: int = 1) -> None:
+        self.state = self._status_type(
+            ctrl_orden=1,
+            num_orden=num_orden,
+            parametro=parametro,
+            num_pallet=num_pallet,
+            est_estado=1,
+            arrancar=True,
+        )
+
+    def withdraw(self) -> None:
+        self.state.ctrl_orden = 0
+        self.state.arrancar = False
+        if self.state.est_estado in (2, 3):
+            self.state.est_estado = 0
+            self.state.terminado = False
+            self.state.falla = False
+
+    def read_status(self):
+        if self.offline:
+            return None
+        self.reads += 1
+        if self.withdraw_at_read is not None and self.reads >= self.withdraw_at_read:
+            self.withdraw_at_read = None
+            self.withdraw()
+        return self._status_type(**vars(self.state))
+
+    def report_done(self) -> bool:
+        if self.offline or self.refuse_reports:
+            return False
+        self.done_reports += 1
+        if self.state.est_estado == 1:
+            self.state.terminado = True
+            self.state.est_estado = 2
+            self.state.arrancar = False
+        return True
+
+    def report_fault(self, code: int) -> bool:
+        if self.offline or self.refuse_reports:
+            return False
+        self.fault_reports.append(code)
+        if self.state.est_estado == 1:
+            self.state.est_cod_error = code
+            self.state.falla = True
+            self.state.est_estado = 3
+            self.state.arrancar = False
+        return True
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeSampler:
+    """Entrega las lecturas en orden; al acabarse repite la ultima."""
+
+    def __init__(self, *labels: str, clock: FakeClock | None = None, seconds_each: float = 0.0) -> None:
+        self.labels = list(labels)
+        self.calls = 0
+        self.clock = clock
+        self.seconds_each = seconds_each
+        self.fail_with: Exception | None = None
+
+    def __call__(self) -> Sample:
+        if self.fail_with is not None:
+            raise self.fail_with
+        label = self.labels[min(self.calls, len(self.labels) - 1)]
+        self.calls += 1
+        if self.clock is not None:
+            self.clock.now += self.seconds_each
+        return Sample(label)
+
+
+class FakeHmi:
+    def __init__(self) -> None:
+        self.ui_states: list[str] = []
+        self.plc_connected: bool | None = None
+        self.inspections: list[dict] = []
+
+    def set_ui_state(self, state: str) -> None:
+        if not self.ui_states or self.ui_states[-1] != state:
+            self.ui_states.append(state)
+
+    def update_plc_status(self, connected: bool, **details: object) -> None:
+        self.plc_connected = connected
+
+    def record_inspection(self, **fields: object) -> None:
+        self.inspections.append(fields)
+
+
+class FakeRecorder:
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def log_inspection(self, **fields: object) -> None:
+        self.rows.append(fields)
