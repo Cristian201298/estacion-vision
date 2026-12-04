@@ -14,6 +14,18 @@ from flask import Flask, Response, jsonify, render_template_string, request
 
 VALID_UI_STATES = {"IDLE", "WORKING", "DECIDED_OK", "DECIDED_DENIED"}
 
+
+def resolve_log_dir(log_dir: str | Path) -> Path:
+    """Una carpeta relativa se toma junto a este archivo, igual que en CsvLogger.
+
+    Asi la auditoria y el CSV quedan en la misma carpeta (vision/logs) sin
+    importar desde donde se lance el programa.
+    """
+    path = Path(log_dir)
+    if path.is_absolute():
+        return path
+    return Path(__file__).resolve().parent / path
+
 MAIN_HTML = """<!DOCTYPE html>
 <html lang="es" data-theme="dark">
 <head>
@@ -632,7 +644,7 @@ class WebHmiServer:
         self.host = host
         self.port = port
         self.plc_ip = plc_ip
-        self.log_dir = Path(log_dir)
+        self.log_dir = resolve_log_dir(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.audit_path = self.log_dir / "auditoria_inspecciones.jsonl"
         self._frame_provider = frame_provider
