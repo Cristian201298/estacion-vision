@@ -1,23 +1,16 @@
 ﻿Direccion,Simbolo,Tipo,Quien_Escribe,Descripcion
-N40:0,CTRL_ORDEN,INT,Control_CIM,1 = arrancar ciclo | 0 = sin orden
+N40:0,CTRL_ORDEN,INT,Control_CIM,1 = hay orden | 0 = sin orden
 N40:1,CTRL_NUM_ORDEN,INT,Control_CIM,Numero de orden de produccion (informativo)
-N40:2,CTRL_PARAMETRO,INT,Control_CIM,Parametro esperado de pieza/destino (informativo)
+N40:2,CTRL_PARAMETRO,INT,Control_CIM,Tipo de pieza pedido: 1 = cilindro | 2 = rectangular
 N40:3,CTRL_PALLET,INT,Control_CIM,Numero de pallet en estacion (informativo)
-N40:4,VIS_RESULTADO,INT,PLC_LAD4,Resultado de vision enviado a control (0=vacio 1=cil_ok 2=cil_err 3=rect_ok 4=rect_err)
-N40:5,EST_ESTADO,INT,PLC_LAD3,0=lista 1=trabajando 2=terminado 3=falla 4=no_disponible
-N40:6,EST_COD_ERROR,INT,PLC_LAD4,0=sin error | 101=timeout_python | 102=error_camara_ia | 103=codigo_invalido
-B41:0/0,ARRANCAR,BOOL,PLC_LAD3,En 1 mientras la rutina debe ejecutar inspeccion
-B41:0/1,TERMINADO,BOOL,PLC_LAD4,En 1 al completar envio de resultado en N40:4 (LAD 3 lo limpia)
-B41:0/2,FALLA,BOOL,PLC_LAD4,En 1 si ocurre timeout o error en vision (LAD 3 lo limpia)
-B41:0/3,NO_DISPONIBLE,BOOL,PLC_LAD4,En 1 si Python no esta conectado o hay paro local
-B3:0/0,VIS_REQ_INSP,BOOL,PLC_LAD4,Solicitud hacia Python: 1 = capturar e inspeccionar
-B3:0/1,VIS_ACK_DONE,BOOL,Python,Respuesta de Python: 1 = inferencia lista en N7:0
-B3:0/2,VIS_ACK_ERR,BOOL,Python,Respuesta de Python: 1 = fallo de camara o modelo
-B3:0/3,VIS_HB_PC,BOOL,Python,Bit de vida (Heartbeat) alternado por Python cada 0.5 s
-B3:0/4,VIS_ONLINE,BOOL,PLC_LAD4,1 = enlace activo con Python | 0 = desconectado
-B3:0/5,VIS_OSR_START,BOOL,PLC_LAD4,Bit auxiliar para flanco ascendente (OSR) de ARRANCAR
-N7:0,VIS_RAW_CODE,INT,Python,Codigo de clase detectada escrito por Python (0 a 4)
-N7:1,VIS_CONFIDENCE,INT,Python,Porcentaje de confianza de la deteccion (0 a 100)
-N7:2,VIS_PC_ERR_CODE,INT,Python,Detalle de error reportado por Python
-T4:0,TMR_WATCHDOG,TIMER,PLC_LAD4,Tiempo maximo de espera de respuesta de Python (ej. 5.0 s)
-T4:1,TMR_HB_LOSS,TIMER,PLC_LAD4,Tiempo maximo sin cambio en VIS_HB_PC antes de marcar NO_DISPONIBLE (ej. 2.0 s)
+N40:4,CTRL_RESERVA,INT,Control_CIM,Reservada
+N40:5,EST_ESTADO,INT,PLC_LAD3,0=lista 1=trabajando 2=terminado (pieza bien) 3=falla (pieza rechazada) 4=no_disponible
+N40:6,EST_COD_ERROR,INT,Python y PLC_LAD4,0=sin falla | 1=pieza danada | 2=pallet vacio | 3=tipo distinto al pedido | 4=votacion sin mayoria | 6=orden retirada (LAD4) | 101=Python no contesto en 20 s (LAD4) | 102=error de camara o del modelo
+B41:0/0,ARRANCAR,BOOL,PLC_LAD3,En 1 mientras Python debe inspeccionar
+B41:0/1,TERMINADO,BOOL,Python,Pieza bien (LAD 3 lo limpia al cerrar el ciclo)
+B41:0/2,FALLA,BOOL,Python y PLC_LAD4,Pieza rechazada o inspeccion fallida (LAD 3 lo limpia al cerrar el ciclo)
+B41:0/3,NO_DISPONIBLE,BOOL,PLC_LAD4,En 1 si el latido de Python lleva 3 s sin cambiar
+B3:0/3,VIS_HB_PC,BOOL,Python,Latido: alterna cada 0.5 s desde un hilo propio
+T4:0,TMR_TRABAJO,TIMER,PLC_LAD4,Limite de una inspeccion: 20 s con ARRANCAR encendido (base 1.0 | preset 20)
+T4:1,TMR_HB_EN_1,TIMER,PLC_LAD4,Tiempo con el latido fijo en 1 (base 0.01 | preset 300)
+T4:2,TMR_HB_EN_0,TIMER,PLC_LAD4,Tiempo con el latido fijo en 0 (base 0.01 | preset 300)
