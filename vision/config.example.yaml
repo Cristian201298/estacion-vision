@@ -1,0 +1,34 @@
+# Copia este archivo como config.yaml y completa los datos de Roboflow.
+# config.yaml no se sube al repositorio: lleva la clave de la API.
+
+plc:
+  ip_address: "192.168.1.14"
+  poll_interval_sec: 0.05
+  heartbeat_interval_sec: 0.5
+
+camera:
+  source: 1
+  width: 1280
+  height: 720
+  warmup_frames: 3
+
+roboflow:
+  # mock_mode: true inventa las detecciones y no usa la clave ni internet.
+  mock_mode: false
+  api_url: "https://detect.roboflow.com"
+  api_key: "PEGA_AQUI_TU_CLAVE"
+  workspace_name: "tu-workspace"
+  workflow_id: "tu-workflow"
+  confidence_threshold: 0.65
+
+labels_map:
+  vacio: 0
+  cilindro_ok: 1
+  cilindro_danado: 2
+  rectangulo_ok: 3
+  rectangulo_danado: 4
+
+hmi:
+  host: "0.0.0.0"
+  port: 8080
+  max_history: 100
