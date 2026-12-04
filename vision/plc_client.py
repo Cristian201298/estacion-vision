@@ -103,7 +103,7 @@ class PlcClient:
                 result = self._driver.write((address, value))
             except Exception as exc:
                 logger.warning("Fallo al escribir %s en el PLC: %s", address, exc)
-                self._connected = False
+                self.disconnect()
                 return False
         error = getattr(result, "error", None)
         if error:
@@ -143,17 +143,21 @@ class PlcClient:
             if not self._ensure_connection() or self._driver is None:
                 return None
             try:
+                # pycomm3 hace una peticion por direccion, en este orden. ARRANCAR
+                # va primero: asi, si se lee encendido, los datos de la orden
+                # (N40:1 a N40:3) se leen despues y son los de esa orden, no los
+                # de la anterior.
                 tags = [
+                    "B41:0/0",
+                    "B41:0/1",
+                    "B41:0/2",
+                    "B41:0/3",
                     "N40:0",
                     "N40:1",
                     "N40:2",
                     "N40:3",
                     "N40:5",
                     "N40:6",
-                    "B41:0/0",
-                    "B41:0/1",
-                    "B41:0/2",
-                    "B41:0/3",
                 ]
                 results = self._driver.read(*tags)
                 values = {item.tag: item.value for item in results if not item.error}
@@ -174,7 +178,7 @@ class PlcClient:
                 )
             except Exception as exc:
                 logger.warning("Error al leer estado del PLC: %s", exc)
-                self._connected = False
+                self.disconnect()
                 return None
 
     def report_done(self) -> bool:

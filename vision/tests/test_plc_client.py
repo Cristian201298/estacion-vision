@@ -127,3 +127,38 @@ def test_should_keep_beating_in_its_own_thread_until_stopped() -> None:
     client.beat()
     assert len(driver.writes) == beats_after_stop + 1
     assert client.heartbeat_running is False
+
+
+ORDER_BLOCK_READS = 10
+
+
+@pytest.mark.parametrize("lands_before_read", range(1, ORDER_BLOCK_READS + 1))
+def test_should_never_pair_arrancar_with_the_data_of_the_previous_order(lands_before_read: int) -> None:
+    """pycomm3 lee direccion por direccion: una orden puede llegar a media lectura."""
+    driver = FakeDriver(N40_1=7, N40_2=1, N40_3=3)
+    reads = 0
+
+    def new_order_lands(address: str) -> None:
+        nonlocal reads
+        reads += 1
+        if reads == lands_before_read:
+            driver.tags.update({"N40:0": 1, "N40:1": 8, "N40:2": 2, "N40:3": 4, "N40:5": 1, "B41:0/0": 1})
+
+    driver.on_read = new_order_lands
+
+    status = client_for(driver).read_status()
+
+    assert status is not None
+    if status.arrancar:
+        assert (status.num_orden, status.parametro, status.num_pallet) == (8, 2, 4)
+
+
+def test_should_close_the_old_connection_when_it_drops() -> None:
+    driver = FakeDriver(B41_0_0=1)
+    client = client_for(driver)
+    assert client.read_status() is not None
+    driver.broken = True
+
+    client.report_done()
+
+    assert driver.closed == 1

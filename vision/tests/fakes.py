@@ -49,7 +49,9 @@ class FakeDriver:
         self.unreachable = False
         self.broken = False
         self.opened = 0
+        self.closed = 0
         self.on_write = None
+        self.on_read = None
 
     def open(self) -> None:
         if self.unreachable:
@@ -57,15 +59,17 @@ class FakeDriver:
         self.opened += 1
 
     def close(self) -> None:
-        pass
+        self.closed += 1
 
     def read(self, *addresses: str):
+        """Como pycomm3: una peticion por direccion, en el orden pedido."""
         if self.broken:
             raise OSError("conexion perdida")
-        found = [
-            FakeTag(a, self.tags.get(a), None if a in self.tags else "direccion desconocida")
-            for a in addresses
-        ]
+        found = []
+        for a in addresses:
+            if self.on_read is not None:
+                self.on_read(a)
+            found.append(FakeTag(a, self.tags.get(a), None if a in self.tags else "direccion desconocida"))
         return found[0] if len(found) == 1 else found
 
     def write(self, *pairs: tuple[str, object]):
@@ -105,6 +109,7 @@ class FakeStationPlc:
         self.fault_reports: list[int] = []
         self.reads = 0
         self.withdraw_at_read: int | None = None
+        self.reorder_at_read: int | None = None
 
     def order(self, num_orden: int = 7, num_pallet: int = 3, parametro: int = 1) -> None:
         self.state = self._status_type(
@@ -131,6 +136,10 @@ class FakeStationPlc:
         if self.withdraw_at_read is not None and self.reads >= self.withdraw_at_read:
             self.withdraw_at_read = None
             self.withdraw()
+        if self.reorder_at_read is not None and self.reads >= self.reorder_at_read:
+            # Control cerro la orden anterior y ya pidio la siguiente.
+            self.reorder_at_read = None
+            self.order(num_orden=8, num_pallet=4, parametro=2)
         return self._status_type(**vars(self.state))
 
     def report_done(self) -> bool:
@@ -203,6 +212,9 @@ class FakeHmi:
 class FakeRecorder:
     def __init__(self) -> None:
         self.rows: list[dict] = []
+        self.fail_with: Exception | None = None
 
     def log_inspection(self, **fields: object) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
         self.rows.append(fields)
