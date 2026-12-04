@@ -464,7 +464,7 @@ MAIN_HTML = """<!DOCTYPE html>
     async function unlockAdmin() {
       const pw = document.getElementById("adminPass").value;
       if (!pw) {
-        updateAdminButtons(false, "Escriba la contrasena (admin1234)");
+        updateAdminButtons(false, "Escriba la contrasena");
         return;
       }
       try {
@@ -480,6 +480,8 @@ MAIN_HTML = """<!DOCTYPE html>
           document.getElementById("adminPass").value = "";
           updateAdminButtons(true, "Borrado autorizado");
           await fetchHistory();
+        } else if (res.status === 403) {
+          updateAdminButtons(false, "Borrado deshabilitado: falta HMI_ADMIN_PASS");
         } else {
           updateAdminButtons(false, "Contrasena incorrecta (" + res.status + ")");
         }
@@ -635,8 +637,9 @@ class WebHmiServer:
         self.audit_path = self.log_dir / "auditoria_inspecciones.jsonl"
         self._frame_provider = frame_provider
         self.max_history = max(50, int(max_history))
-        raw_pw = admin_password or os.environ.get("HMI_ADMIN_PASS", "admin1234")
-        self._pw_hash = hashlib.sha256(raw_pw.encode("utf-8")).hexdigest()
+        # No hay contrasena por defecto: sin HMI_ADMIN_PASS el borrado queda deshabilitado.
+        raw_pw = admin_password or os.environ.get("HMI_ADMIN_PASS") or ""
+        self._pw_hash = hashlib.sha256(raw_pw.encode("utf-8")).hexdigest() if raw_pw else None
         self._active_token: str | None = None
 
         self._lock = threading.Lock()
@@ -751,6 +754,8 @@ class WebHmiServer:
 
         @self.app.post("/api/auth")
         def api_auth() -> Any:
+            if self._pw_hash is None:
+                return jsonify({"ok": False, "error": "Borrado deshabilitado: falta HMI_ADMIN_PASS"}), 403
             payload = request.get_json(silent=True) or {}
             pw = str(payload.get("password") or "")
             cand = hashlib.sha256(pw.encode("utf-8")).hexdigest()
