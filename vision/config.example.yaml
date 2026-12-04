@@ -1,0 +1,49 @@
+# Copia este archivo como config.yaml y completa los datos de Roboflow.
+# config.yaml no se sube al repositorio: lleva la clave de la API.
+
+plc:
+  ip_address: "192.168.1.14"
+  poll_interval_sec: 0.05
+  heartbeat_interval_sec: 0.5
+
+camera:
+  source: 1
+  width: 1280
+  height: 720
+  warmup_frames: 3
+
+roboflow:
+  # mock_mode: true inventa las detecciones y no usa la clave ni internet.
+  mock_mode: false
+  api_url: "https://detect.roboflow.com"
+  api_key: "PEGA_AQUI_TU_CLAVE"
+  workspace_name: "tu-workspace"
+  workflow_id: "tu-workflow"
+  confidence_threshold: 0.65
+
+inspection:
+  # Lecturas por inspeccion (sin contar la primera, que se descarta).
+  # Se corta antes si una etiqueta ya tiene mas de la mitad.
+  max_samples: 5
+  # Pasado este tiempo no se empiezan lecturas nuevas.
+  max_seconds: 10
+  # Igual al preset de T4:0 en el LAD 4 del PLC. Una orden que lleve mas
+  # tiempo ya la cerro el PLC con la falla 101: Python no la contesta.
+  plc_work_limit_seconds: 20
+  # N40:2 de la orden -> tipo de pieza que debe venir en el pallet.
+  # Una pieza buena de otro tipo se rechaza. Con otro valor no se compara.
+  piece_types:
+    1: cilindro
+    2: rectangulo
+
+labels_map:
+  vacio: 0
+  cilindro_ok: 1
+  cilindro_danado: 2
+  rectangulo_ok: 3
+  rectangulo_danado: 4
+
+hmi:
+  host: "0.0.0.0"
+  port: 8080
+  max_history: 100
