@@ -1,9 +1,10 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import base64
 import logging
 import platform
 import random
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,6 +12,12 @@ import cv2
 from inference_sdk import InferenceHTTPClient
 
 logger = logging.getLogger("vision.detector")
+
+
+def _norm_label(text: str) -> str:
+    s = str(text or "").strip().lower()
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+    return s.replace(" ", "_")
 
 
 @dataclass
@@ -50,13 +57,14 @@ class VisionDetector:
         self.workflow_id = workflow_id
         self.model_id = model_id
         self.confidence_threshold = confidence_threshold
-        self.labels_map = labels_map or {
+        raw_map = labels_map or {
             "vacio": 0,
             "cilindro_ok": 1,
             "cilindro_danado": 2,
             "rectangulo_ok": 3,
             "rectangulo_danado": 4,
         }
+        self.labels_map = {_norm_label(k): v for k, v in raw_map.items()}
 
         self._cap: cv2.VideoCapture | None = None
         self._client: InferenceHTTPClient | None = None
@@ -81,6 +89,7 @@ class VisionDetector:
             cap.release()
             return None
 
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
         ok, frame = cap.read()
@@ -101,7 +110,7 @@ class VisionDetector:
             src: int | str = int(src_str) if src_str.isdigit() else self.camera_source
 
             backends: list[int | None] = (
-                [cv2.CAP_MSMF, cv2.CAP_DSHOW, None]
+                [cv2.CAP_DSHOW, cv2.CAP_MSMF, None]
                 if platform.system() == "Windows" and isinstance(src, int)
                 else [None]
             )
@@ -165,7 +174,14 @@ class VisionDetector:
 
     def _infer_workflow(self, frame: Any) -> tuple[str, float]:
         assert self._client is not None
-        ok, buf = cv2.imencode(".jpg", frame)
+        # Reducir copia a max 640px de ancho para acelerar el envio HTTPS a Roboflow
+        h, w = frame.shape[:2]
+        send_frame = frame
+        if w > 640:
+            scale = 640.0 / float(w)
+            send_frame = cv2.resize(frame, (640, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+        ok, buf = cv2.imencode(".jpg", send_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         if not ok:
             raise RuntimeError("No se pudo codificar el frame a JPEG.")
 
@@ -180,11 +196,17 @@ class VisionDetector:
         raw_result = result[0] if isinstance(result, list) and result else result
         preds = self._extract_predictions(raw_result)
 
+        raw_summary = [
+            (str(p.get("class", "")), round(float(p.get("confidence", 0.0)), 3))
+            for p in preds
+        ]
+        logger.info("[ROBOFLOW RAW] preds=%s (umbral=%.2f)", raw_summary, self.confidence_threshold)
+
         best_label = "vacio"
         best_conf = 0.0
 
         for p in preds:
-            lbl = str(p.get("class", "")).strip().lower()
+            lbl = _norm_label(str(p.get("class", "")))
             conf = float(p.get("confidence", 0.0))
             if lbl in self.labels_map and conf >= self.confidence_threshold and conf > best_conf:
                 best_label = lbl
@@ -192,7 +214,7 @@ class VisionDetector:
 
         return best_label, best_conf
 
-    def inspect(self) -> DetectionResult:
+    def predict(self, frame: Any) -> DetectionResult:
         if self.mock_mode:
             label = random.choice(list(self.labels_map.keys()))
             conf = round(random.uniform(0.78, 0.99), 3)
@@ -201,10 +223,14 @@ class VisionDetector:
             logger.info("[MOCK] Inspeccion -> %s (codigo=%d, conf=%.2f)", res.label, res.code, res.confidence)
             return res
 
-        frame = self.capture_frame()
         label, conf = self._infer_workflow(frame)
         code = self.labels_map.get(label, 0)
         res = DetectionResult(label=label, code=code, confidence=conf, is_mock=False)
         logger.info("Inspeccion -> %s (codigo=%d, conf=%.2f)", res.label, res.code, res.confidence)
         return res
 
+    def inspect(self) -> DetectionResult:
+        if self.mock_mode:
+            return self.predict(None)
+        frame = self.capture_frame()
+        return self.predict(frame)
