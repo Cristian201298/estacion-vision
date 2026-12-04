@@ -673,10 +673,34 @@ class WebHmiServer:
         except Exception:
             pass
 
-    def _rewrite_audit_file(self) -> None:
+    def _remove_from_audit_file(self, removed_ids: set[Any]) -> None:
+        """Quita del archivo solo los registros borrados.
+
+        El archivo guarda mas registros de los que caben en memoria
+        (`max_history`); reescribirlo desde la memoria perderia los antiguos.
+        """
+        if not removed_ids or not self.audit_path.exists():
+            return
         try:
-            lines = [json.dumps(r, ensure_ascii=False) for r in self._history]
-            self.audit_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+            kept: list[str] = []
+            for line in self.audit_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    kept.append(line)
+                    continue
+                if isinstance(item, dict) and item.get("id") in removed_ids:
+                    continue
+                kept.append(line)
+            self.audit_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _clear_audit_file(self) -> None:
+        try:
+            self.audit_path.write_text("", encoding="utf-8")
         except Exception:
             pass
 
@@ -748,6 +772,7 @@ class WebHmiServer:
             n40_5_q = str(payload.get("n40_5") or "").strip()
 
             with self._lock:
+                listed_before = {r.get("id") for r in self._history}
                 if ids:
                     self._history = [r for r in self._history if r.get("id") not in ids]
                 else:
@@ -764,7 +789,7 @@ class WebHmiServer:
                         if not match:
                             kept.append(r)
                     self._history = kept
-                self._rewrite_audit_file()
+                self._remove_from_audit_file(listed_before - {r.get("id") for r in self._history})
             return jsonify({"ok": True})
 
         @self.app.post("/api/history/clear")
@@ -773,7 +798,7 @@ class WebHmiServer:
                 return jsonify({"error": "No autorizado"}), 403
             with self._lock:
                 self._history = []
-                self._rewrite_audit_file()
+                self._clear_audit_file()
             return jsonify({"ok": True})
 
         @self.app.get("/video_feed")
