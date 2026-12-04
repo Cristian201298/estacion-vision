@@ -2,7 +2,6 @@
 
 import logging
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -35,10 +34,6 @@ class PlcStatus:
         # y el bit ARRANCAR (B41:0/0) esta activo sin haber marcado TERMINADO/FALLA.
         return self.arrancar and (not self.terminado) and (not self.falla) and (not self.no_disponible)
 
-    @property
-    def busy(self) -> bool:
-        return self.est_estado == 1
-
 
 class PlcClient:
     """Cliente EtherNet/IP basado en pycomm3 para MicroLogix 1400 Series B.
@@ -61,7 +56,6 @@ class PlcClient:
         self._driver: Any | None = None
         self._connected: bool = False
         self._lock = threading.RLock()
-        self._last_heartbeat: float = 0.0
         self._heartbeat_state: bool = False
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
@@ -121,13 +115,6 @@ class PlcClient:
         """Alterna el bit de latido (no toca B41:0 ni N40:0-N40:5)."""
         self._heartbeat_state = not self._heartbeat_state
         return self._write(HEARTBEAT_BIT, 1 if self._heartbeat_state else 0)
-
-    def tick_heartbeat(self) -> None:
-        now = time.monotonic()
-        if now - self._last_heartbeat < self.heartbeat_interval_sec:
-            return
-        self._last_heartbeat = now
-        self.beat()
 
     @property
     def heartbeat_running(self) -> bool:
@@ -201,29 +188,3 @@ class PlcClient:
         reintenta el reporte completo.
         """
         return self._write(ERROR_CODE_WORD, int(code)) and self._write(FALLA_BIT, 1)
-
-    def set_busy(self, busy: bool) -> None:
-        if not self._ensure_connection() or self._driver is None:
-            return
-        try:
-            # Si la rutina esta en manual/paro o trabajando, refleja estado en N40:5 solo si no es controlado por LAD 3
-            if busy:
-                self._driver.write(("N40:6", 0))
-        except Exception as exc:
-            logger.warning("Error al limpiar codigo de error previo: %s", exc)
-
-    def write_result(self, code: int, error_code: int = 0) -> None:
-        if not self._ensure_connection() or self._driver is None:
-            return
-        try:
-            # Escribe codigo de error (N40:6) y senaliza TERMINADO (B41:0/1) o FALLA (B41:0/2)
-            # respetando las reglas de la plantilla (LAD 3 resetea B41:0/1 y B41:0/2)
-            self._driver.write(("N40:6", int(error_code)))
-            if error_code == 0:
-                self._driver.write(("N40:6", int(code)))
-                self._driver.write(("B41:0/1", 1))
-            else:
-                self._driver.write(("B41:0/2", 1))
-        except Exception as exc:
-            logger.warning("Error al escribir resultado en PLC: %s", exc)
-            self._connected = False
