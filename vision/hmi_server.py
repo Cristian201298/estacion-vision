@@ -14,6 +14,18 @@ from flask import Flask, Response, jsonify, render_template_string, request
 
 VALID_UI_STATES = {"IDLE", "WORKING", "DECIDED_OK", "DECIDED_DENIED"}
 
+
+def resolve_log_dir(log_dir: str | Path) -> Path:
+    """Una carpeta relativa se toma junto a este archivo, igual que en CsvLogger.
+
+    Asi la auditoria y el CSV quedan en la misma carpeta (vision/logs) sin
+    importar desde donde se lance el programa.
+    """
+    path = Path(log_dir)
+    if path.is_absolute():
+        return path
+    return Path(__file__).resolve().parent / path
+
 MAIN_HTML = """<!DOCTYPE html>
 <html lang="es" data-theme="dark">
 <head>
@@ -464,7 +476,7 @@ MAIN_HTML = """<!DOCTYPE html>
     async function unlockAdmin() {
       const pw = document.getElementById("adminPass").value;
       if (!pw) {
-        updateAdminButtons(false, "Escriba la contrasena (admin1234)");
+        updateAdminButtons(false, "Escriba la contrasena");
         return;
       }
       try {
@@ -480,6 +492,8 @@ MAIN_HTML = """<!DOCTYPE html>
           document.getElementById("adminPass").value = "";
           updateAdminButtons(true, "Borrado autorizado");
           await fetchHistory();
+        } else if (res.status === 403) {
+          updateAdminButtons(false, "Borrado deshabilitado: falta HMI_ADMIN_PASS");
         } else {
           updateAdminButtons(false, "Contrasena incorrecta (" + res.status + ")");
         }
@@ -630,13 +644,14 @@ class WebHmiServer:
         self.host = host
         self.port = port
         self.plc_ip = plc_ip
-        self.log_dir = Path(log_dir)
+        self.log_dir = resolve_log_dir(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.audit_path = self.log_dir / "auditoria_inspecciones.jsonl"
         self._frame_provider = frame_provider
         self.max_history = max(50, int(max_history))
-        raw_pw = admin_password or os.environ.get("HMI_ADMIN_PASS", "admin1234")
-        self._pw_hash = hashlib.sha256(raw_pw.encode("utf-8")).hexdigest()
+        # No hay contrasena por defecto: sin HMI_ADMIN_PASS el borrado queda deshabilitado.
+        raw_pw = admin_password or os.environ.get("HMI_ADMIN_PASS") or ""
+        self._pw_hash = hashlib.sha256(raw_pw.encode("utf-8")).hexdigest() if raw_pw else None
         self._active_token: str | None = None
 
         self._lock = threading.Lock()
@@ -673,10 +688,34 @@ class WebHmiServer:
         except Exception:
             pass
 
-    def _rewrite_audit_file(self) -> None:
+    def _remove_from_audit_file(self, removed_ids: set[Any]) -> None:
+        """Quita del archivo solo los registros borrados.
+
+        El archivo guarda mas registros de los que caben en memoria
+        (`max_history`); reescribirlo desde la memoria perderia los antiguos.
+        """
+        if not removed_ids or not self.audit_path.exists():
+            return
         try:
-            lines = [json.dumps(r, ensure_ascii=False) for r in self._history]
-            self.audit_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+            kept: list[str] = []
+            for line in self.audit_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    kept.append(line)
+                    continue
+                if isinstance(item, dict) and item.get("id") in removed_ids:
+                    continue
+                kept.append(line)
+            self.audit_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _clear_audit_file(self) -> None:
+        try:
+            self.audit_path.write_text("", encoding="utf-8")
         except Exception:
             pass
 
@@ -727,6 +766,8 @@ class WebHmiServer:
 
         @self.app.post("/api/auth")
         def api_auth() -> Any:
+            if self._pw_hash is None:
+                return jsonify({"ok": False, "error": "Borrado deshabilitado: falta HMI_ADMIN_PASS"}), 403
             payload = request.get_json(silent=True) or {}
             pw = str(payload.get("password") or "")
             cand = hashlib.sha256(pw.encode("utf-8")).hexdigest()
@@ -748,6 +789,7 @@ class WebHmiServer:
             n40_5_q = str(payload.get("n40_5") or "").strip()
 
             with self._lock:
+                listed_before = {r.get("id") for r in self._history}
                 if ids:
                     self._history = [r for r in self._history if r.get("id") not in ids]
                 else:
@@ -764,7 +806,7 @@ class WebHmiServer:
                         if not match:
                             kept.append(r)
                     self._history = kept
-                self._rewrite_audit_file()
+                self._remove_from_audit_file(listed_before - {r.get("id") for r in self._history})
             return jsonify({"ok": True})
 
         @self.app.post("/api/history/clear")
@@ -773,7 +815,7 @@ class WebHmiServer:
                 return jsonify({"error": "No autorizado"}), 403
             with self._lock:
                 self._history = []
-                self._rewrite_audit_file()
+                self._clear_audit_file()
             return jsonify({"ok": True})
 
         @self.app.get("/video_feed")
